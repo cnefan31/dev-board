@@ -1,0 +1,155 @@
+name: Release NativeAOT Binaries
+
+# 推送 v*.*.* tag，或手动 workflow_dispatch 时，用 GitHub Actions 编译三平台 NativeAOT 产物并发布到 GitHub Release。
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发布版本号（如 1.0.0）；留空则使用 1.0.0-dev.<run_id>'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  prepare:
+    name: 解析版本
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
+    steps:
+      - name: 解析版本与 Release 类型
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V="${{ github.event.inputs.version }}"
+            if [ -z "$V" ]; then V="1.0.0-dev.${{ github.run_id }}"; fi
+            TAG="v$V"
+            PRERELEASE="true"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            V="${TAG#v}"
+            PRERELEASE="false"
+          fi
+          if ! echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::版本 '$V' 不是合法语义化版本（应形如 v1.0.0 或 1.0.0-dev.123）"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: NativeAOT (${{ matrix.os_label }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runs_on: macos-latest
+            rid: osx-arm64
+            os_label: macOS-arm64
+            exe: dev-board
+            archive: dev-board-${{ needs.prepare.outputs.tag }}-osx-arm64.tar.gz
+          - runs_on: windows-latest
+            rid: win-x64
+            os_label: Windows-x64
+            exe: dev-board.exe
+            archive: dev-board-${{ needs.prepare.outputs.tag }}-win-x64.zip
+          - runs_on: ubuntu-latest
+            rid: linux-x64
+            os_label: Linux-x64
+            exe: dev-board
+            archive: dev-board-${{ needs.prepare.outputs.tag }}-linux-x64.tar.gz
+    runs-on: ${{ matrix.runs_on }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: 还原
+        run: dotnet restore DevBoard.slnx -r ${{ matrix.rid }}
+
+      - name: NativeAOT 发布 (${{ matrix.rid }})
+        shell: bash
+        run: |
+          OUT="artifacts/aot/${{ matrix.rid }}"
+          dotnet publish src/DevBoard.Server -c Release -r ${{ matrix.rid }} -o "$OUT" \
+            -p:PublishAot=true \
+            -p:TrimmerSingleWarn=false \
+            -p:IlcTreatWarningsAsErrors=true \
+            --no-restore
+
+      - name: 校验产物
+        shell: bash
+        run: |
+          OUT="artifacts/aot/${{ matrix.rid }}"
+          test -f "$OUT/${{ matrix.exe }}" || { echo "::error::缺少 ${{ matrix.exe }}"; exit 1; }
+          test -f "$OUT/wwwroot/index.html" || { echo "::error::缺少 wwwroot/index.html"; exit 1; }
+          ls -lh "$OUT/${{ matrix.exe }}"
+
+      - name: 打包 tar.gz（macOS / Linux）
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          OUT="artifacts/aot/${{ matrix.rid }}"
+          tar -czf "${{ matrix.archive }}" -C "$OUT" .
+
+      - name: 打包 zip（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $out = "artifacts/aot/${{ matrix.rid }}"
+          Compress-Archive -Path "$out/*" -DestinationPath "${{ matrix.archive }}" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-board-${{ matrix.rid }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    name: 创建 GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 校验三平台产物齐备
+        shell: bash
+        run: |
+          ls -lh dist
+          test -f "dist/dev-board-${{ needs.prepare.outputs.tag }}-osx-arm64.tar.gz"
+          test -f "dist/dev-board-${{ needs.prepare.outputs.tag }}-win-x64.zip"
+          test -f "dist/dev-board-${{ needs.prepare.outputs.tag }}-linux-x64.tar.gz"
+
+      - name: 创建 Release 并上传资产
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: dev-board ${{ needs.prepare.outputs.version }}
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          generate_release_notes: true
+          files: |
+            dist/dev-board-${{ needs.prepare.outputs.tag }}-osx-arm64.tar.gz
+            dist/dev-board-${{ needs.prepare.outputs.tag }}-win-x64.zip
+            dist/dev-board-${{ needs.prepare.outputs.tag }}-linux-x64.tar.gz

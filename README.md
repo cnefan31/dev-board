@@ -44,6 +44,16 @@ dotnet publish src/DevBoard.Server -c Release -r "$RID" -o ./artifacts/aot/serve
 
 产物：`artifacts/aot/server/dev-board`（macOS/Linux）或 `dev-board.exe`（Windows），`wwwroot/` 静态前端随产物一起复制。本机实测 osx-arm64 零 IL 警告，二进制约 8.9 MB。
 
+### GitHub Actions 自动发布三平台 Release
+
+`.github/workflows/release.yml` 在推送 `v*.*.*` tag 或手动触发 `workflow_dispatch` 时，自动在 `macos-latest (osx-arm64)`、`windows-latest (win-x64)`、`ubuntu-latest (linux-x64)` 三平台以严格 NativeAOT（`IlcTreatWarningsAsErrors=true`）编译，并发布到 GitHub Release：
+
+- `dev-board-<tag>-osx-arm64.tar.gz`
+- `dev-board-<tag>-win-x64.zip`
+- `dev-board-<tag>-linux-x64.tar.gz`
+
+手动触发时若版本号留空，则生成预发布 `1.0.0-dev.<run_id>`。
+
 启动：
 
 ```bash
