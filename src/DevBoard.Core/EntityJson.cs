@@ -12,10 +12,13 @@ public static class EntityJson
         var doc = new BsonDocument();
         WriteBson(entity, doc);
         var d = new Dictionary<string, object>();
+        // 需求 / 验收实体同时有主键 Key（_id）与业务编号 Id：此时 _id 输出为 key，避免与 id 冲突（对齐上游 key/id 双字段）。
+        var hasBusinessId = doc.ContainsKey("Id");
         // PicoDB 源生成器在本项目启用 SnakeCaseLower 时给 BSON 字段加了前导下划线（如 _Name / _project_id），
         // 统一去掉前导下划线并保留 _id→id 映射。
         foreach (var kv in doc)
         {
+            if (kv.Key == "_id" && hasBusinessId) { d["key"] = ConvertValue(kv.Value); continue; }
             var raw = kv.Key == "_id" ? "id" : kv.Key.TrimStart('_');
             var key = raw == "id" ? "id" : ToSnake(raw);
             d[key] = ConvertValue(kv.Value);

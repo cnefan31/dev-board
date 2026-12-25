@@ -193,7 +193,7 @@
     const stats = Object.entries(DERIVED).map(([k,v]) => `<div class="stat ${f.derived === k ? 'active' : ''}" data-derived="${k}"><div class="stat-num">${d.derived?.[k] || 0}</div><div class="stat-label">${v.label}</div></div>`).join('');
     const gaps = Object.entries(GAP_LABELS).slice(0,6).map(([k,v]) => `<span class="tag clickable ${f.gap === k ? 'blue' : ''}" data-gap="${k}">${v} ${d.gaps?.[k] || 0}</span>`).join(' ');
     $('#content').innerHTML = `<div class="page-head"><div><h1 class="page-title">需求台账</h1><div class="page-sub">实现状态由关联计划 + 测试记录派生，不读手写状态；共 ${d.total || 0} 条，失效关联 ${d.stale_link_count || 0}</div></div>
-      <div class="toolbar"><button class="btn" id="addReq">＋ 新增需求</button><button class="btn btn-ghost" id="aiReq">🤖 AI 辅助录入</button><button class="btn btn-ghost" id="cleanupLinks">清理失效关联</button></div></div>
+      <div class="toolbar"><button class="btn" id="addReq">＋ 新增需求</button><button class="btn btn-ghost" id="aiReq">🤖 AI 辅助录入</button><button class="btn btn-ghost" id="cleanupLinks">清理失效关联</button><button class="btn btn-ghost" id="batchArchive">批量归档所选</button></div></div>
       <div class="stat-row">${stats}</div>
       <div class="toolbar" style="margin-bottom:12px">${searchBox('requirements','模糊搜索编号/标题/依据…')}
         <select class="select input-sm" data-kind><option value="">全部类型</option>${['requirement','pending','decision','anomaly'].map(k => `<option value="${k}" ${f.kind === k ? 'selected' : ''}>${k}</option>`).join('')}</select>
@@ -201,7 +201,7 @@
         ${gaps ? `<span style="margin-left:8px">${gaps}</span>` : ''}
       </div>
       <div class="card-grid">${list.length ? list.map(x => `<div class="card">
-        <div class="card-head"><div><div class="card-title">${esc(x.title)}</div><div class="card-id">${esc(x.id)} · ${esc(x.kind)}</div></div>
+        <div class="card-head"><div><div class="card-title"><input type="checkbox" class="req-pick" data-pick="${esc(x.key)}" style="margin-right:6px">${esc(x.title)}</div><div class="card-id">${esc(x.id)} · ${esc(x.kind)}</div></div>
           <div class="card-actions">${statusTag(x.derived_status, DERIVED)}${x.archived ? tag('已归档') : ''}</div></div>
         <div class="card-body"><div>承接计划 ${x.plan_count} · 测试用例 ${x.test_case_total} · 测试记录 ${x.test_passed_total}/${x.test_run_total} · 验收 ${x.acceptance_total}</div>
           <div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap">${(x.gaps || []).map(g => tag(GAP_LABELS[g] || g, 'red')).join('')}</div>
@@ -223,6 +223,14 @@
     $$('[data-edit]',root).forEach(b => b.onclick = () => reqForm(list.find(x => x.key === b.dataset.edit)));
     $$('[data-arch]',root).forEach(b => b.onclick = () => reqArchive(b.dataset.arch, b.textContent.trim() === '归档'));
     $$('[data-plan]',root).forEach(b => b.onclick = () => planForm(null, b.dataset.plan));
+    $('#batchArchive').onclick = () => {
+      const keys = $$('[data-pick]:checked', root).map(c => c.dataset.pick);
+      if (!keys.length) { toast('请先勾选要归档的需求', 'error'); return; }
+      confirmBox(`批量归档选中的 ${keys.length} 条需求？`, async () => {
+        try { const d = await api('/requirements/batch-archive', { method:'POST', body: withPid({ keys, archived: true }) }); toast(`已归档 ${(d.data?.updated || []).length} 条` + ((d.data?.failed || []).length ? `，失败 ${d.data.failed.length} 条` : ''), 'success'); renderRequirements(); }
+        catch(e) { toast(e.message, 'error'); }
+      });
+    };
   }
   async function reqArchive(key, archived) {
     try { await api('/requirements/' + encodeURIComponent(key) + '/archive', { method:'POST', body: withPid({ archived }) }); toast('已更新','success'); renderRequirements(); } catch(e) { toast(e.message,'error'); }
@@ -261,6 +269,13 @@
     <div class="detail-section"><h4>关联验收 (${(x.acceptances||[]).length})</h4>${(x.acceptances||[]).map(a => `<div style="padding:4px 0">${tag(a.id)} ${esc(a.must)}</div>`).join('') || '无'}</div>
     <div class="detail-section"><h4>测试记录 (${(x.test_runs||[]).length})</h4><div class="table-wrap"><table><thead><tr><th>状态</th><th>类型</th><th>计划</th><th>时间</th></tr></thead><tbody>${(x.test_runs||[]).map(t => `<tr><td>${statusTag(t.status,RUN_STATUS)}</td><td>${esc(t.kind)}</td><td>${esc(t.plan_title||t.plan_id)}</td><td>${esc(t.started_at)}</td></tr>`).join('') || '<tr><td colspan="4">无</td></tr>'}</tbody></table></div></div>`, `<button class="btn btn-ghost" data-close>关闭</button><button class="btn btn-ghost" id="reqAiOpinion">🤖 AI 意见</button>`);
     $('#reqAiOpinion', reqModal).onclick = () => aiOpinionDialog('requirement', x.key, x.project_id);
+    api('/requirements/' + encodeURIComponent(x.key) + '/changes' + qs(pidParam())).then(ch => {
+      const rows = ch.data || [];
+      const host = document.createElement('div');
+      host.className = 'detail-section';
+      host.innerHTML = `<h4>变更历史 (${rows.length})</h4>` + (rows.length ? `<div class="table-wrap"><table><thead><tr><th>时间</th><th>动作</th><th>变更</th></tr></thead><tbody>${rows.map(c => `<tr><td>${esc(c.created_at)}</td><td>${esc(c.action)}</td><td><code>${esc(JSON.stringify(c.changes)?.slice(0, 300) || '')}</code></td></tr>`).join('')}</tbody></table></div>` : '<div class="field-hint">暂无变更记录</div>');
+      reqModal.querySelector('.modal-body').appendChild(host);
+    }).catch(() => {});
   }
 
   // ─── 计划 ───

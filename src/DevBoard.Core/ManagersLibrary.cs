@@ -503,17 +503,20 @@ public sealed partial class Manager
         var (entry, err) = Locate<Dictionary<string, object>>("acceptance", key, pid);
         if (err != null) return err;
         var a = entry!.Acceptances.FindById(key)!;
+        var diff = new List<Dictionary<string, object>>();
         foreach (var f in new[] { "id", "section", "must", "forbid", "method", "status" })
             if (body.TryGetProperty(f, out _))
             {
                 var v = JsonUtil.GetStr(body, f) ?? "";
+                var old = f switch { "id" => a.Id, "section" => a.Section, "must" => a.Must, "forbid" => a.Forbid, "method" => a.Method, _ => a.Status };
+                if (old != v) diff.Add(new Dictionary<string, object> { ["field"] = f, ["old"] = old, ["new"] = v });
                 switch (f) { case "id": a.Id = v; break; case "section": a.Section = v; break; case "must": a.Must = v; break; case "forbid": a.Forbid = v; break; case "method": a.Method = v; break; case "status": a.Status = v; break; }
             }
         a.Series = Regex.Match(a.Id, "^[A-Za-z]+") is { Success: true } m ? m.Value : "";
         a.UpdatedAt = JsonUtil.Now();
         entry.Acceptances.Update(a);
         RebuildAcceptanceMarkdown(entry);
-        RecordChangeLog(entry, "acceptance", key, a.Id, "update");
+        RecordChangeLog(entry, "acceptance", key, a.Id, "update", diff);
         return Result<Dictionary<string, object>>.OkResult(NormalizeAcc(a));
     }
 
@@ -717,9 +720,15 @@ public sealed partial class Manager
         if (err != null) return err;
         var fields = new Dictionary<string, object?>();
         foreach (var p in body.EnumerateObject()) fields[p.Name] = p.Value.ValueKind == JsonValueKind.Null ? null : p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.GetRawText();
+        var before = entry!.Requirements.FindById(key)!;
+        var oldVals = new Dictionary<string, string> { ["title"] = before.Title, ["status"] = before.Status, ["basis"] = before.Basis, ["impl_status"] = before.ImplStatus, ["acceptance_raw"] = before.AcceptanceRaw, ["related"] = before.Related, ["section"] = before.Category, ["category"] = before.Category };
         var errs = UpdateRequirementInternal(key, entry!, fields);
         if (errs.Count > 0) return Result<Dictionary<string, object>>.Fail(errs);
-        RecordChangeLog(entry!, "requirement", key, entry!.Requirements.FindById(key)!.Id, "update");
+        var after = entry!.Requirements.FindById(key)!;
+        var diff = new List<Dictionary<string, object>>();
+        var newVals = new Dictionary<string, string> { ["title"] = after.Title, ["status"] = after.Status, ["basis"] = after.Basis, ["impl_status"] = after.ImplStatus, ["acceptance_raw"] = after.AcceptanceRaw, ["related"] = after.Related, ["section"] = after.Category };
+        foreach (var kv in newVals) if (oldVals.GetValueOrDefault(kv.Key, "") != kv.Value) diff.Add(new Dictionary<string, object> { ["field"] = kv.Key, ["old"] = oldVals.GetValueOrDefault(kv.Key, ""), ["new"] = kv.Value });
+        RecordChangeLog(entry!, "requirement", key, after.Id, "update", diff);
         return Result<Dictionary<string, object>>.OkResult(NormalizeReq(entry.Requirements.FindById(key)!));
     }
 

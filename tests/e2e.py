@@ -51,6 +51,8 @@ a=req("POST","/api/acceptance",{"project_id":pid,"id":"A1","must":"背包满时�
 check("create acceptance", a["id"]=="A1")
 r1=req("POST","/api/requirements",{"project_id":pid,"id":"REQ-001","title":"背包满时提示","acceptance_raw":"A1","status":"有效"})["data"]
 check("create requirement", r1["id"]=="REQ-001" and r1["derived_status"]=="unplanned")
+check("requirement key 字段存在", r1.get("key")=="REQ-001", str(r1.get("key")))
+check("acceptance key 字段存在（id__section 格式）", str(a.get("key","")).startswith("A1__"), str(a.get("key")))
 req("POST","/api/library/sync",{"project_id":pid})
 check("sync library docs", req("GET","/api/docs",{"project_id":pid})["total"]>=2, str(req("GET","/api/docs",{"project_id":pid})["total"]))
 
