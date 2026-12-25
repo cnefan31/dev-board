@@ -94,6 +94,8 @@ jobs:
             -p:PublishAot=true \
             -p:TrimmerSingleWarn=false \
             -p:IlcTreatWarningsAsErrors=true \
+            -p:DebugType=none \
+            -p:DebugSymbols=false \
             --no-restore
 
       - name: 校验产物
@@ -102,21 +104,28 @@ jobs:
           OUT="artifacts/aot/${{ matrix.rid }}"
           test -f "$OUT/${{ matrix.exe }}" || { echo "::error::缺少 ${{ matrix.exe }}"; exit 1; }
           test -f "$OUT/wwwroot/index.html" || { echo "::error::缺少 wwwroot/index.html"; exit 1; }
-          ls -lh "$OUT/${{ matrix.exe }}"
+          ls -lh "$OUT"
+          # 发布产物不应含调试符号文件
+          if find "$OUT" -maxdepth 1 \( -name '*.pdb' -o -name '*.dSYM' \) | grep -q .; then
+            echo "::error::发布产物仍包含 pdb/dSYM 调试符号"
+            exit 1
+          fi
 
       - name: 打包 tar.gz（macOS / Linux）
         if: runner.os != 'Windows'
         shell: bash
         run: |
           OUT="artifacts/aot/${{ matrix.rid }}"
-          tar -czf "${{ matrix.archive }}" -C "$OUT" .
+          # 只打包原生二进制与静态前端，排除 pdb / dSYM / .DS_Store 等调试与元数据文件
+          tar -czf "${{ matrix.archive }}" -C "$OUT" "${{ matrix.exe }}" wwwroot
 
       - name: 打包 zip（Windows）
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $out = "artifacts/aot/${{ matrix.rid }}"
-          Compress-Archive -Path "$out/*" -DestinationPath "${{ matrix.archive }}" -Force
+          $items = @("$out/${{ matrix.exe }}", "$out/wwwroot")
+          Compress-Archive -Path $items -DestinationPath "${{ matrix.archive }}" -Force
 
       - uses: actions/upload-artifact@v4
         with:
