@@ -307,7 +307,7 @@ public sealed partial class Manager
         var (entry, err) = Locate<Dictionary<string, object>>("plan", id, projectId);
         if (err != null) return err;
         var p = entry!.Plans.FindById(id)!;
-        var data = SlimPlan(p, entry.Bugs.Find(QAnd(Query.Eq("Status", "transferred"), Query.Eq("PlanId", id))).Count(),
+        var data = SlimPlan(p, entry.Bugs.Find(QAnd(Query.Eq("Status", "transferred"), Query.Eq("plan_id", id))).Count(),
             Closure.PlanRequirementMap(entry).GetValueOrDefault(id, new List<string>()),
             Closure.PlanTestStats(entry).GetValueOrDefault(id));
         var reqMap = Closure.PlanRequirementMap(entry);
@@ -322,7 +322,7 @@ public sealed partial class Manager
             foreach (var kv in closure) d[kv.Key] = kv.Value;
             return d;
         }).ToList();
-        var runs = entry.TestRuns.Find(Query.Eq("PlanId", id)).OrderByDescending(r => r.StartedAt).Take(20)
+        var runs = entry.TestRuns.Find(Query.Eq("plan_id", id)).OrderByDescending(r => r.StartedAt).Take(20)
             .Select(r => new Dictionary<string, object> { ["id"] = r.Id, ["kind"] = r.Kind, ["status"] = r.Status, ["exit_code"] = r.ExitCode, ["duration_ms"] = r.DurationMs, ["started_at"] = r.StartedAt, ["finished_at"] = r.FinishedAt ?? "" }).ToList();
         var stat = stats.GetValueOrDefault(id, new TestStat());
         var testCaseCount = Closure.PlanTestCaseTotal(p.Config);
@@ -412,14 +412,14 @@ public sealed partial class Manager
         var (entry, err) = Locate<Dictionary<string, object>>("plan", id, projectId);
         if (err != null) return err;
         var released = new List<string>();
-        foreach (var b in entry!.Bugs.Find(QAnd(Query.Eq("PlanId", id), Query.Eq("Status", "transferred"))).ToList())
+        foreach (var b in entry!.Bugs.Find(QAnd(Query.Eq("plan_id", id), Query.Eq("Status", "transferred"))).ToList())
         {
             b.Status = "open"; b.PlanId = null; b.UpdatedAt = JsonUtil.Now();
             entry.Bugs.Update(b); released.Add(b.Id);
         }
-        foreach (var b in entry.Bugs.Find(Query.Eq("PlanId", id)).ToList()) { b.PlanId = null; entry.Bugs.Update(b); }
-        foreach (var tr in entry.TestRuns.Find(Query.Eq("PlanId", id)).ToList()) { tr.PlanId = null; entry.TestRuns.Update(tr); }
-        foreach (var l in entry.Links.Find(QAnd(Query.Eq("SourceType", "plan"), Query.Eq("SourceId", id))).ToList()) entry.Links.Delete(l.Id);
+        foreach (var b in entry.Bugs.Find(Query.Eq("plan_id", id)).ToList()) { b.PlanId = null; entry.Bugs.Update(b); }
+        foreach (var tr in entry.TestRuns.Find(Query.Eq("plan_id", id)).ToList()) { tr.PlanId = null; entry.TestRuns.Update(tr); }
+        foreach (var l in entry.Links.Find(QAnd(Query.Eq("source_type", "plan"), Query.Eq("source_id", id))).ToList()) entry.Links.Delete(l.Id);
         entry.Plans.Delete(id);
         var unlink = UnlinkPlanFromRequirements(id, entry.Project.Id);
         var data = new Dictionary<string, object> { ["deleted"] = true, ["released_bugs"] = released, ["unlink"] = unlink };
@@ -479,7 +479,7 @@ public sealed partial class Manager
         d["ai_opinion"] = b.AiOpinion ?? "";
         if (entry != null)
         {
-            var atts = entry.Attachments.Find(QAnd(Query.Eq("OwnerType", "bug"), Query.Eq("OwnerId", b.Id))).ToList();
+            var atts = entry.Attachments.Find(QAnd(Query.Eq("owner_type", "bug"), Query.Eq("owner_id", b.Id))).ToList();
             d["attachments"] = atts.Select(a => new Dictionary<string, object>
             {
                 ["id"] = a.Id, ["name"] = a.Filename, ["size"] = a.Size,
@@ -686,9 +686,9 @@ public sealed partial class Manager
     {
         var (entry, err) = Locate<Dictionary<string, object>>("bug", id, projectId);
         if (err != null) return err;
-        var atts = entry!.Attachments.Find(QAnd(Query.Eq("OwnerType", "bug"), Query.Eq("OwnerId", id))).ToList();
-        foreach (var l in entry.Links.Find(QAnd(Query.Eq("SourceType", "bug"), Query.Eq("SourceId", id))).ToList()) entry.Links.Delete(l.Id);
-        foreach (var tr in entry.TestRuns.Find(Query.Eq("BugId", id)).ToList()) entry.TestRuns.Delete(tr.Id);
+        var atts = entry!.Attachments.Find(QAnd(Query.Eq("owner_type", "bug"), Query.Eq("owner_id", id))).ToList();
+        foreach (var l in entry.Links.Find(QAnd(Query.Eq("source_type", "bug"), Query.Eq("source_id", id))).ToList()) entry.Links.Delete(l.Id);
+        foreach (var tr in entry.TestRuns.Find(Query.Eq("bug_id", id)).ToList()) entry.TestRuns.Delete(tr.Id);
         foreach (var a in atts) { entry.Attachments.Delete(a.Id); TryDeleteFile(a.Path); }
         entry.Bugs.Delete(id);
         Log.LogWarning("删除 Bug {BugId}（连带附件 {Attachments} 个）", id, atts.Count);
@@ -828,8 +828,8 @@ public sealed partial class Manager
     {
         var (entry, err) = Locate<Dictionary<string, object>>("script", id, projectId);
         if (err != null) return err;
-        foreach (var l in entry!.Links.Find(Query.Eq("ScriptId", id)).ToList()) entry.Links.Delete(l.Id);
-        foreach (var tr in entry.TestRuns.Find(Query.Eq("ScriptId", id)).ToList()) entry.TestRuns.Delete(tr.Id);
+        foreach (var l in entry!.Links.Find(Query.Eq("script_id", id)).ToList()) entry.Links.Delete(l.Id);
+        foreach (var tr in entry.TestRuns.Find(Query.Eq("script_id", id)).ToList()) entry.TestRuns.Delete(tr.Id);
         entry.Scripts.Delete(id);
         return Result<Dictionary<string, object>>.OkResult(new Dictionary<string, object> { ["deleted"] = true });
     }

@@ -432,7 +432,7 @@
   }
   async function bugDetail(id) {
     const b = (await api('/bugs/' + encodeURIComponent(id) + qs(pidParam()))).data;
-    const attachHtml = (b.attachments || []).map(a => `<div style="padding:3px 0">${a.is_image ? `<img src="${esc(a.url)}" style="height:48px;vertical-align:middle;margin-right:8px">` : ''}<a href="${esc(a.download_url)}">${esc(a.name)}</a> (${a.size} B)</div>`).join('') || '无';
+    const attachHtml = (b.attachments || []).map(a => `<div style="padding:3px 0">${a.is_image ? `<img src="${esc(a.url)}" style="height:48px;vertical-align:middle;margin-right:8px">` : ''}<a href="${esc(a.download_url)}">${esc(a.name)}</a> (${a.size} B) <button class="btn btn-text btn-sm" data-delatt="${esc(a.id)}">删除</button></div>`).join('') || '无';
     const bugDetailModal = modal('Bug 详情 — ' + b.id, `<div class="detail-section"><h4>基本信息</h4><dl class="kv">
       <dt>标题</dt><dd>${esc(b.title)}</dd><dt>状态</dt><dd>${statusTag(b.status,BUG_STATUS)} ${statusTag(b.severity,SEVERITY)}</dd>
       <dt>分类</dt><dd>${esc(b.type)}</dd><dt>关联计划</dt><dd>${esc(b.linked_plan ? b.linked_plan.id+' '+b.linked_plan.title+' ('+(PLAN_STATUS[b.linked_plan.status]||{label:b.linked_plan.status}).label+')' : (b.plan_id||'无'))}</dd>
@@ -440,9 +440,22 @@
       <dt>代码位置</dt><dd>${esc(b.code_location)}</dd><dt>来源</dt><dd>${esc(b.source)}</dd><dt>环境</dt><dd>${esc(b.env)}</dd>
       <dt>修复信息</dt><dd><pre class="code">${esc(JSON.stringify(b.fix_info||{},null,2))}</pre></dd>
     </dl></div>
-    <div class="detail-section"><h4>附件</h4>${attachHtml}</div>
+    <div class="detail-section"><h4>附件 <span class="field-hint">（图片 / 文档 / 压缩包；上传为 multipart）</span></h4>${attachHtml}
+      <div class="toolbar" style="margin-top:8px"><input type="file" id="bugFile" class="input input-sm"><button class="btn btn-ghost btn-sm" id="uploadAtt">上传附件</button></div></div>
     <div class="detail-section"><h4>原始 Markdown</h4><pre class="code">${esc(b.raw_md || '无')}</pre></div>`, `<button class="btn btn-ghost" data-close>关闭</button><button class="btn btn-ghost" id="bugAiOpinion">🤖 AI 意见</button>`);
     $('#bugAiOpinion', bugDetailModal).onclick = () => aiOpinionDialog('bug', b.id, b.project_id);
+    $('#uploadAtt', bugDetailModal).onclick = async () => {
+      const f = $('#bugFile', bugDetailModal).files?.[0];
+      if (!f) { toast('请先选择文件', 'error'); return; }
+      const fd = new FormData();
+      fd.append('file', f); fd.append('owner_type', 'bug'); fd.append('owner_id', b.id); fd.append('project_id', b.project_id);
+      try { await api('/attachments', { method:'POST', body: fd }); toast('已上传','success'); bugDetail(b.id); }
+      catch(e) { toast(e.message, 'error'); }
+    };
+    $$('[data-delatt]', bugDetailModal).forEach(btn => btn.onclick = () => confirmBox('删除该附件？', async () => {
+      try { await api('/attachments/' + encodeURIComponent(btn.dataset.delatt) + qs(pidParam()), { method:'DELETE' }); toast('已删除','success'); bugDetail(b.id); }
+      catch(e) { toast(e.message, 'error'); }
+    }));
   }
 
   // ─── 脚本 ───

@@ -268,7 +268,7 @@ public sealed partial class Manager
             bugId = JsonUtil.GetStr(options, "bug_id");
             if (!string.IsNullOrEmpty(bugId) && entry.Bugs.FindById(bugId) == null) return Result<Dictionary<string, object>>.Fail("bug_id", "关联 Bug 不存在");
         }
-        else bugId = entry.Links.Find(QAnd(Query.Eq("ScriptId", scriptId), Query.Eq("SourceType", "bug"))).FirstOrDefault()?.SourceId;
+        else bugId = entry.Links.Find(QAnd(Query.Eq("script_id", scriptId), Query.Eq("source_type", "bug"))).FirstOrDefault()?.SourceId;
         string? planId = null;
         if (options.ValueKind == JsonValueKind.Object && options.TryGetProperty("plan_id", out _))
         {
@@ -278,7 +278,7 @@ public sealed partial class Manager
         else
         {
             planId = (!string.IsNullOrEmpty(bugId) ? entry.Bugs.FindById(bugId)?.PlanId : null)
-                ?? entry.Links.Find(QAnd(Query.Eq("ScriptId", scriptId), Query.Eq("SourceType", "plan"))).FirstOrDefault()?.SourceId;
+                ?? entry.Links.Find(QAnd(Query.Eq("script_id", scriptId), Query.Eq("source_type", "plan"))).FirstOrDefault()?.SourceId;
         }
 
         // 门禁互斥（对齐上游 run_gate_smoke）：

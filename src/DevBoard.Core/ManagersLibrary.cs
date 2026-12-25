@@ -729,7 +729,7 @@ public sealed partial class Manager
         foreach (var e in Ws.ListProjectDbs())
         {
             if (!string.IsNullOrEmpty(projectId) && e.Project.Id != projectId) continue;
-            foreach (var c in e.ChangeLogs.Find(QAnd(Query.Eq("Entity", entity), Query.Eq("EntityKey", entityKey))).ToList())
+            foreach (var c in e.ChangeLogs.Find(QAnd(Query.Eq("Entity", entity), Query.Eq("entity_key", entityKey))).ToList())
                 rows.Add(new Dictionary<string, object> { ["id"] = c.Id, ["entity"] = c.Entity, ["entity_key"] = c.EntityKey, ["entity_id"] = c.EntityId, ["action"] = c.Action, ["changes"] = JsonUtil.Parse(c.Changes), ["created_at"] = c.CreatedAt });
         }
         return new Dictionary<string, object> { ["success"] = true, ["data"] = rows.OrderByDescending(r => r["created_at"]).Take(100).ToArray() };

@@ -93,6 +93,26 @@ check("transferred requires plan_id", any(e["field"]=="plan_id" for e in bad["er
 v=req("POST","/api/bugs/"+b["id"]+"/verify",{"project_id":pid,"result":"passed","note":"已复测"})["data"]
 check("bug manual verify", v["bug"]["status"]=="closed" and v["run"]["kind"]=="manual")
 
+# 附件上传 → Bug 详情带出附件 → 下载内容一致 → 删除
+import uuid, io
+_boundary = "----e2e" + uuid.uuid4().hex
+_body = ("--%s\r\nContent-Disposition: form-data; name=\"owner_type\"\r\n\r\nbug\r\n"
+         "--%s\r\nContent-Disposition: form-data; name=\"owner_id\"\r\n\r\n%s\r\n"
+         "--%s\r\nContent-Disposition: form-data; name=\"project_id\"\r\n\r\n%s\r\n"
+         "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"e2e-note.txt\"\r\nContent-Type: text/plain\r\n\r\nhello e2e attachment\r\n"
+         "--%s--\r\n") % (_boundary, _boundary, b["id"], _boundary, pid, _boundary, _boundary)
+_up_req = urllib.request.Request(BASE+"/api/attachments", data=_body.encode(), method="POST",
+    headers={"Content-Type": "multipart/form-data; boundary="+_boundary})
+with urllib.request.urlopen(_up_req) as _r: up=json.loads(_r.read().decode())
+check("attachment upload", up.get("success") and up["data"]["filename"]=="e2e-note.txt", str(up)[:120])
+bd=req("GET","/api/bugs/"+b["id"],{"project_id":pid})["data"]
+check("bug detail carries attachment", bd["attachment_count"]==1 and bd["attachments"][0]["name"]=="e2e-note.txt", str(bd.get("attachments"))[:120])
+with urllib.request.urlopen(BASE+up["data"]["download_url"]) as _r: _txt=_r.read().decode()
+check("attachment download content", _txt=="hello e2e attachment", _txt[:60])
+delr=req("DELETE","/api/attachments/"+up["data"]["id"],{"project_id":pid})
+check("attachment delete", delr.get("success") is True)
+check("bug detail attachment gone", req("GET","/api/bugs/"+b["id"],{"project_id":pid})["data"]["attachment_count"]==0)
+
 # doc write-back
 d=req("POST","/api/docs",{"project_id":pid,"title":"补充规范","category":"规范","path":"docs/auto-test/补充规范.md","content":"# 补充规范\n\n内容"})["data"]
 check("create doc", os.path.exists(os.path.join(PROJ,d["path"])))
