@@ -64,7 +64,7 @@ public static class Closure
     public static Dictionary<string, List<string>> PlanRequirementMap(ProjectDb entry, IReadOnlyCollection<string>? planIds = null)
     {
         var map = new Dictionary<string, List<string>>();
-        foreach (var r in entry.Requirements.Find(Query.Eq("Kind", "requirement")).ToList())
+        foreach (var r in entry.Requirements.Find(Query.Eq(RequirementEntityFields.Kind, "requirement")).ToList())
         {
             foreach (var pid in JsonUtil.ParseStringList(r.PlanIds))
             {

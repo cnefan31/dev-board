@@ -208,7 +208,7 @@ public sealed partial class Manager
         if (script == null) return Result<object>.Fail("script_id", "脚本不存在").ToResponse();
         if (!string.IsNullOrEmpty(idempotencyKey))
         {
-            var dup = entry.TestRuns.Find(Query.Eq("ClientRequestId", idempotencyKey)).FirstOrDefault();
+            var dup = entry.TestRuns.Find(Query.Eq(TestRunEntityFields.ClientRequestId, idempotencyKey)).FirstOrDefault();
             if (dup != null) return new Dictionary<string, object> { ["success"] = true, ["data"] = SerializeRun(dup) };
         }
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

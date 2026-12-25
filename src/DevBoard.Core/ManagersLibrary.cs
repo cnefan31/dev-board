@@ -134,7 +134,7 @@ public sealed partial class Manager
         var crid = JsonUtil.GetStr(body, "client_request_id");
         if (!string.IsNullOrEmpty(crid))
         {
-            var dup = entry.Docs.Find(Query.Eq("ClientRequestId", crid)).FirstOrDefault();
+            var dup = entry.Docs.Find(Query.Eq(DocEntityFields.ClientRequestId, crid)).FirstOrDefault();
             if (dup != null) return Result<Dictionary<string, object>>.OkResult(Serialize(dup));
         }
         var category = JsonUtil.GetStr(body, "category") ?? "";
@@ -162,7 +162,7 @@ public sealed partial class Manager
         if (category.Length > 0 && specificCat.Length > 0 && category != specificCat)
             return Result<Dictionary<string, object>>.Fail("category", $"路径 {rel} 按规则固定归属「{specificCat}」，与传入 category「{category}」不一致");
         category = specificCat.Length > 0 ? specificCat : category.Length > 0 ? category : "需求规格";
-        if (entry.Docs.Find(Query.Eq("Path", rel)).Any())
+        if (entry.Docs.Find(Query.Eq(DocEntityFields.Path, rel)).Any())
             return Result<Dictionary<string, object>>.Fail("path", $"路径 {rel} 已存在文档，请使用 PUT /api/docs/:id 修改");
 
         var content = rawContent.Length > 800000 ? rawContent[..800000] : rawContent;
@@ -366,7 +366,7 @@ public sealed partial class Manager
         foreach (var entry in Ws.ListProjectDbs())
         {
             if (!string.IsNullOrEmpty(pid) && entry.Project.Id != pid) continue;
-            var reqs = entry.Requirements.Find(Query.Eq("Kind", "requirement")).ToList();
+            var reqs = entry.Requirements.Find(Query.Eq(RequirementEntityFields.Kind, "requirement")).ToList();
             var planMap = entry.Plans.Find().ToList().ToDictionary(p => p.Id);
             var stats = Closure.PlanTestStats(entry);
             var closureMap = reqs.ToDictionary(r => r.Key, r => Closure.RequirementClosure(r, planMap, stats)["derived_status"] as string ?? "unplanned");
@@ -420,7 +420,7 @@ public sealed partial class Manager
         {
             if (!string.IsNullOrEmpty(projectId) && entry.Project.Id != projectId) continue;
             var accIds = entry.Acceptances.Find().ToList().Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var r in entry.Requirements.Find(Query.Eq("Kind", "requirement")).ToList())
+            foreach (var r in entry.Requirements.Find(Query.Eq(RequirementEntityFields.Kind, "requirement")).ToList())
             {
                 var raw = r.AcceptanceRaw?.Trim() ?? "";
                 if (raw.Length == 0)
@@ -471,7 +471,7 @@ public sealed partial class Manager
         var crid = JsonUtil.GetStr(body, "client_request_id");
         if (!string.IsNullOrEmpty(crid))
         {
-            var dup = entry.Acceptances.Find(Query.Eq("ClientRequestId", crid)).FirstOrDefault();
+            var dup = entry.Acceptances.Find(Query.Eq(AcceptanceEntityFields.ClientRequestId, crid)).FirstOrDefault();
             if (dup != null) return Result<Dictionary<string, object>>.OkResult(NormalizeAcc(dup));
         }
         var id = JsonUtil.GetStr(body, "id")!;
@@ -584,7 +584,7 @@ public sealed partial class Manager
             if (!string.IsNullOrEmpty(projectId) && entry.Project.Id != projectId) continue;
             var planMap = entry.Plans.Find().ToList().ToDictionary(p => p.Id);
             var stats = Closure.PlanTestStats(entry);
-            foreach (var r in entry.Requirements.Find(Query.Eq("Kind", "requirement")).ToList())
+            foreach (var r in entry.Requirements.Find(Query.Eq(RequirementEntityFields.Kind, "requirement")).ToList())
             {
                 var c = Closure.RequirementClosure(r, planMap, stats);
                 var ds = c["derived_status"]?.ToString() ?? "";
@@ -658,11 +658,11 @@ public sealed partial class Manager
         var crid = JsonUtil.GetStr(body, "client_request_id");
         if (!string.IsNullOrEmpty(crid))
         {
-            var dup = entry.Requirements.Find(Query.Eq("ClientRequestId", crid)).FirstOrDefault();
+            var dup = entry.Requirements.Find(Query.Eq(RequirementEntityFields.ClientRequestId, crid)).FirstOrDefault();
             if (dup != null) return Result<Dictionary<string, object>>.OkResult(NormalizeReq(dup));
         }
         var id = JsonUtil.GetStr(body, "id")!;
-        if (entry.Requirements.Find(Query.Eq("Id", id)).Any(x => x.Kind == (JsonUtil.GetStr(body, "kind") ?? "requirement")))
+        if (entry.Requirements.Find(Query.Eq(RequirementEntityFields.Id, id)).Any(x => x.Kind == (JsonUtil.GetStr(body, "kind") ?? "requirement")))
             return Result<Dictionary<string, object>>.Fail("id", $"编号 {id} 已存在");
         var kind = JsonUtil.GetStr(body, "kind") ?? "requirement";
         var now = JsonUtil.Now();
@@ -738,7 +738,7 @@ public sealed partial class Manager
         foreach (var e in Ws.ListProjectDbs())
         {
             if (!string.IsNullOrEmpty(projectId) && e.Project.Id != projectId) continue;
-            foreach (var c in e.ChangeLogs.Find(QAnd(Query.Eq("Entity", entity), Query.Eq("entity_key", entityKey))).ToList())
+            foreach (var c in e.ChangeLogs.Find(QAnd(Query.Eq(ChangeLogEntityFields.Entity, entity), Query.Eq(ChangeLogEntityFields.EntityKey, entityKey))).ToList())
                 rows.Add(new Dictionary<string, object> { ["id"] = c.Id, ["entity"] = c.Entity, ["entity_key"] = c.EntityKey, ["entity_id"] = c.EntityId, ["action"] = c.Action, ["changes"] = JsonUtil.Parse(c.Changes), ["created_at"] = c.CreatedAt });
         }
         return new Dictionary<string, object> { ["success"] = true, ["data"] = rows.OrderByDescending(r => r["created_at"]).Take(100).ToArray() };
@@ -777,7 +777,7 @@ public sealed partial class Manager
         var planIds = entry.Plans.Find().ToList().Select(p => p.Id).ToHashSet();
         var bugIds = entry.Bugs.Find().ToList().Select(b => b.Id).ToHashSet();
         var cleaned = new List<Dictionary<string, object>>();
-        foreach (var r in entry.Requirements.Find(Query.Eq("Kind", "requirement")).ToList())
+        foreach (var r in entry.Requirements.Find(Query.Eq(RequirementEntityFields.Kind, "requirement")).ToList())
         {
             var tokens = (r.Related ?? "").Split(new[] { ' ', ',', '，', '、', ';', '；', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             var stale = tokens.Where(t => !t.Contains('/') && ((t.StartsWith("plan_", StringComparison.OrdinalIgnoreCase) && !planIds.Contains(t)) || (t.StartsWith("BUG-", StringComparison.OrdinalIgnoreCase) && !bugIds.Contains(t)))).ToList();
@@ -843,7 +843,7 @@ public sealed partial class Manager
                         var rel = System.IO.Path.GetRelativePath(root, full).Replace(System.IO.Path.DirectorySeparatorChar, '/');
                         var text = File.ReadAllText(full);
                         var title = TitleOfContent(text, full, "");
-                        var existing = entry.Docs.Find(Query.Eq("Path", rel)).FirstOrDefault();
+                        var existing = entry.Docs.Find(Query.Eq(DocEntityFields.Path, rel)).FirstOrDefault();
                         if (existing != null)
                         {
                             existing.Content = text; existing.Title = title; existing.Size = text.Length; existing.Mtime = JsonUtil.Now();

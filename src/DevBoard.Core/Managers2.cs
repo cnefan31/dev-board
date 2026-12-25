@@ -91,7 +91,7 @@ public sealed partial class Manager
         var crid = JsonUtil.GetStr(body, "client_request_id");
         if (!string.IsNullOrEmpty(crid))
         {
-            var dup = entry.TestRuns.Find(Query.Eq("ClientRequestId", crid)).FirstOrDefault();
+            var dup = entry.TestRuns.Find(Query.Eq(TestRunEntityFields.ClientRequestId, crid)).FirstOrDefault();
             if (dup != null) return Result<Dictionary<string, object>>.OkResult(new Dictionary<string, object> { ["run"] = SerializeRun(dup), ["bug"] = SerializeBug(bug, entry) });
         }
         var now = JsonUtil.Now();
@@ -232,7 +232,7 @@ public sealed partial class Manager
         var project = entry.Project;
         if (!string.IsNullOrEmpty(JsonUtil.GetStr(options, "idempotency_key")))
         {
-            var dup = entry.TestRuns.Find(Query.Eq("ClientRequestId", JsonUtil.GetStr(options, "idempotency_key"))).FirstOrDefault();
+            var dup = entry.TestRuns.Find(Query.Eq(TestRunEntityFields.ClientRequestId, JsonUtil.GetStr(options, "idempotency_key"))).FirstOrDefault();
             if (dup != null) return Result<Dictionary<string, object>>.OkResult(SerializeRun(dup));
         }
         if (!Directory.Exists(project.Path)) return Result<Dictionary<string, object>>.Fail("project_id", $"项目目录不存在：{project.Path}");
@@ -268,7 +268,7 @@ public sealed partial class Manager
             bugId = JsonUtil.GetStr(options, "bug_id");
             if (!string.IsNullOrEmpty(bugId) && entry.Bugs.FindById(bugId) == null) return Result<Dictionary<string, object>>.Fail("bug_id", "关联 Bug 不存在");
         }
-        else bugId = entry.Links.Find(QAnd(Query.Eq("script_id", scriptId), Query.Eq("source_type", "bug"))).FirstOrDefault()?.SourceId;
+        else bugId = entry.Links.Find(QAnd(Query.Eq(LinkEntityFields.ScriptId, scriptId), Query.Eq(LinkEntityFields.SourceType, "bug"))).FirstOrDefault()?.SourceId;
         string? planId = null;
         if (options.ValueKind == JsonValueKind.Object && options.TryGetProperty("plan_id", out _))
         {
@@ -278,7 +278,7 @@ public sealed partial class Manager
         else
         {
             planId = (!string.IsNullOrEmpty(bugId) ? entry.Bugs.FindById(bugId)?.PlanId : null)
-                ?? entry.Links.Find(QAnd(Query.Eq("script_id", scriptId), Query.Eq("source_type", "plan"))).FirstOrDefault()?.SourceId;
+                ?? entry.Links.Find(QAnd(Query.Eq(LinkEntityFields.ScriptId, scriptId), Query.Eq(LinkEntityFields.SourceType, "plan"))).FirstOrDefault()?.SourceId;
         }
 
         // 门禁互斥（对齐上游 run_gate_smoke）：
