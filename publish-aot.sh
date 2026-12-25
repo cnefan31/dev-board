@@ -10,4 +10,5 @@ dotnet publish src/DevBoard.Server -c Release -r "$RID" \
   -p:IlcTreatWarningsAsErrors=true \
   -p:DebugType=none \
   -p:DebugSymbols=false
+rm -rf "$OUT"/*.pdb "$OUT"/*.dSYM
 echo "[dev-board] 产物：$OUT/dev-board$([ "$RID" = win-x64 ] && echo .exe || true)"

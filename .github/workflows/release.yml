@@ -105,7 +105,8 @@ jobs:
           test -f "$OUT/${{ matrix.exe }}" || { echo "::error::缺少 ${{ matrix.exe }}"; exit 1; }
           test -f "$OUT/wwwroot/index.html" || { echo "::error::缺少 wwwroot/index.html"; exit 1; }
           ls -lh "$OUT"
-          # 发布产物不应含调试符号文件
+          # 清理 NativeAOT 在 macOS 生成的 dSYM 与可能残留的 pdb，保证发布产物干净
+          rm -rf "$OUT"/*.pdb "$OUT"/*.dSYM
           if find "$OUT" -maxdepth 1 \( -name '*.pdb' -o -name '*.dSYM' \) | grep -q .; then
             echo "::error::发布产物仍包含 pdb/dSYM 调试符号"
             exit 1
