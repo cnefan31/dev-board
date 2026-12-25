@@ -153,7 +153,7 @@ public static class Validation
                 if (body.TryGetProperty("focus", out var foc) && foc.ValueKind != JsonValueKind.True && foc.ValueKind != JsonValueKind.False)
                     errors.Add(new FieldError("focus", "focus 必须为布尔值"));
                 Encoding("title", "description", "steps", "actual", "expected", "source", "env", "raw_md");
-                if (!partial && body.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String && st.GetString() == "transferred" && (!body.TryGetProperty("plan_id", out var pl) || pl.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(pl.GetString())))
+                if (body.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String && st.GetString() == "transferred" && (!body.TryGetProperty("plan_id", out var pl) || pl.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(pl.GetString())))
                     errors.Add(new FieldError("plan_id", "status 为 transferred 时 plan_id 必填"));
                 break;
             case "script":
@@ -165,6 +165,7 @@ public static class Validation
                 OptStr("gate", 32, ScriptGates);
                 OptInt("timeout", 1, 7200);
                 OptObj("params"); OptObj("retry_policy"); OptObj("notify");
+                ValidateParamValues(body, "params", errors, allowNull: false);
                 OptStrArray("secret_params"); OptArray("params_schema"); OptArray("profiles");
                 break;
             case "link":
@@ -215,6 +216,19 @@ public static class Validation
         if (obj.TryGetProperty(field, out var v) && v.ValueKind != JsonValueKind.String)
             ErrorsSink.Add(new FieldError($"config.{field}", $"config.{field} 必须为字符串"));
     }
+    private static void ValidateParamValues(JsonElement body, string field, List<FieldError> errors, bool allowNull)
+    {
+        if (!body.TryGetProperty(field, out var v) || v.ValueKind != JsonValueKind.Object) return;
+        foreach (var p in v.EnumerateObject())
+        {
+            if (!Regex.IsMatch(p.Name, @"^[A-Za-z0-9_.-]+$"))
+                errors.Add(new FieldError($"{field}.{p.Name}", "参数名只允许字母、数字、下划线、点、短横线"));
+            if (p.Value.ValueKind == JsonValueKind.Null && allowNull) continue;
+            if (p.Value.ValueKind is not (JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False))
+                errors.Add(new FieldError($"{field}.{p.Name}", allowNull ? "参数值只允许字符串/数字/布尔（传 null 可移除该静态参数）" : "参数值只允许字符串/数字/布尔"));
+        }
+    }
+
     private static void OptJsonArray(JsonElement obj, string field)
     {
         if (obj.TryGetProperty(field, out var v) && v.ValueKind != JsonValueKind.Array)
@@ -233,8 +247,7 @@ public static class Validation
             errors.Add(new FieldError("mode", "mode 只能是 skip / wait"));
         if (body.TryGetProperty("confirm", out var c) && c.ValueKind != JsonValueKind.True && c.ValueKind != JsonValueKind.False)
             errors.Add(new FieldError("confirm", "confirm 必须为布尔值"));
-        if (body.TryGetProperty("params", out var p) && p.ValueKind != JsonValueKind.Object)
-            errors.Add(new FieldError("params", "params 必须为对象"));
+        ValidateParamValues(body, "params", errors, allowNull: true);
         return errors;
     }
 

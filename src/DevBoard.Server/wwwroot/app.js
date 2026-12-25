@@ -47,7 +47,7 @@
   function modal(title, bodyHtml, footHtml = '') {
     const root = $('#modalRoot');
     root.innerHTML = `<div class="modal-mask"><div class="modal"><div class="modal-head"><span>${esc(title)}</span><button class="btn btn-ghost btn-sm" data-close>✕</button></div><div class="modal-body">${bodyHtml}</div>${footHtml ? `<div class="modal-foot">${footHtml}</div>` : ''}</div></div>`;
-    root.querySelector('[data-close]').onclick = closeModal;
+    root.querySelectorAll('[data-close]').forEach(b => b.onclick = closeModal);
     root.querySelector('.modal-mask').onclick = (e) => { if (e.target.classList.contains('modal-mask')) closeModal(); };
     return root.querySelector('.modal');
   }
@@ -63,11 +63,17 @@
     else if (type === 'select') input = `<select class="select" id="${id}" name="${name}">${(opts.options || []).map(o => `<option value="${esc(o.value)}" ${String(value) === String(o.value) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
     else if (type === 'json') input = `<textarea class="textarea" id="${id}" name="${name}" placeholder="JSON">${esc(typeof value === 'string' ? value : JSON.stringify(value ?? {}, null, 2))}</textarea>`;
     else input = `<input class="input" id="${id}" name="${name}" type="${type}" value="${esc(value)}" placeholder="${esc(opts.placeholder || '')}">`;
-    return `<div class="form-field ${opts.full ? 'full' : ''}"><label>${esc(label)}</label>${input}</div>`;
+    const req = opts.required ? '<span class="req">*</span>' : '';
+    const hint = opts.hint ? `<div class="field-hint">${esc(opts.hint)}</div>` : '';
+    return `<div class="form-field ${opts.full ? 'full' : ''}"${opts.required ? ' data-required="1"' : ''}><label>${esc(label)}${req}</label>${input}${hint}</div>`;
   }
   function readForm(root) {
     const out = {};
     $$('[name]', root).forEach(el => {
+      if (el.closest('.form-field')?.dataset.required === '1' && !String(el.value ?? '').trim()) {
+        const label = el.closest('.form-field')?.querySelector('label')?.textContent?.replace('*', '').trim() || el.name;
+        throw new Error(label + ' 为必填项');
+      }
       const v = el.value;
       if (el.dataset.json === '1' || el.dataset.type === 'json') {
         if (v.trim()) { try { out[el.name] = JSON.parse(v); } catch { throw new Error(el.name + ' 不是合法 JSON'); } }
@@ -163,8 +169,8 @@
   }
   function projectForm(p) {
     const m = modal(p ? '编辑项目' : '登记项目', `<div class="form-grid">
-      ${field('name','项目名称',p?.name || '')}
-      ${field('path','项目根目录绝对路径',p?.path || '', 'text', { full:true, placeholder:'/path/to/project' })}
+      ${field('name','项目名称',p?.name || '', 'text', { required:true, placeholder:'如：我的传奇' })}
+      ${field('path','项目根目录绝对路径',p?.path || '', 'text', { full:true, required:true, placeholder:'如 /Users/me/project 或 E:\\游戏\\我的传奇', hint:'目录必须已存在且未被登记；数据写入 <项目路径>/.dev-board/，不会进 git' })}
     </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
     $('#saveForm').onclick = async () => {
       try {
@@ -219,15 +225,15 @@
   }
   function reqForm(x) {
     const m = modal(x ? '编辑需求' : '新增需求', `<div class="form-grid">
-      ${field('id','台账编号',x?.id || '', 'text', { placeholder:'REQ-001' })}
-      ${field('kind','类型',x?.kind || 'requirement','select',{ options:['requirement','pending','decision','anomaly'].map(v=>({value:v,label:v})) })}
-      ${field('title','标题',x?.title || '', 'text', { full:true })}
-      ${field('section','章节',x?.category || '')}
-      ${field('status','状态',x?.status || '')}
-      ${field('basis','依据文档',x?.basis || '', 'textarea')}
-      ${field('impl_status','实现状态备注',x?.impl_status || '')}
-      ${field('acceptance_raw','关联验收编号',x?.acceptance_raw || '', 'text', { placeholder:'A22–A24、P1/P8' })}
-      ${field('related','关联 bug/计划',x?.related || '', 'textarea', { full:true })}
+      ${field('id','台账编号',x?.id || '', 'text', { required:true, placeholder:'如 REQ-001、PEND-2', hint:'需求台账唯一编号，建议带业务前缀避免与计划编号混淆' })}
+      ${field('kind','类型',x?.kind || 'requirement','select',{ options:['requirement','pending','decision','anomaly'].map(v=>({value:v,label:v})), hint:'requirement 需求主表 / pending 待拍板 / decision 产品裁决 / anomaly 异常条目' })}
+      ${field('title','标题',x?.title || '', 'text', { full:true, required:true, placeholder:'一句话描述需求内容' })}
+      ${field('section','章节',x?.category || '', 'text', { placeholder:'如 2.1 世界地图与 NPC（01）', hint:'省略时按类型自动归入文末「补充需求」章节；编辑时不可改章节' })}
+      ${field('status','状态',x?.status || '', 'text', { placeholder:'如 有效 / 待拍板 / 已裁决' })}
+      ${field('basis','依据文档',x?.basis || '', 'textarea', { placeholder:'如 docs/PRD.md、会议纪要或验收报告位置' })}
+      ${field('impl_status','实现状态备注',x?.impl_status || '', 'text', { placeholder:'仅作人工口径备注；实际状态由关联计划 + 测试记录派生' })}
+      ${field('acceptance_raw','关联验收编号',x?.acceptance_raw || '', 'text', { placeholder:'如 A22–A24、P1/P8', hint:'支持区间与斜杠写法，同步时自动展开并链接验收条目' })}
+      ${field('related','关联 bug/计划',x?.related || '', 'textarea', { full:true, placeholder:'如 plan_xxx、BUG-界面-045（多个用逗号分隔）', hint:'提及库内计划/Bug 编号时自动建立互链' })}
     </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
     $('#saveForm').onclick = async () => {
       try {
@@ -294,14 +300,14 @@
   }
   function planForm(p, preselectReq = '') {
     const m = modal(p ? '编辑计划' : '新建计划', `<div class="form-grid">
-      ${field('title','标题',p?.title || '', 'text', { full:true })}
-      ${field('category','分类',p?.category || '')}
+      ${field('title','标题',p?.title || '', 'text', { full:true, required:true, placeholder:'一句话说明这个计划要做什么' })}
+      ${field('category','分类',p?.category || '', 'text', { placeholder:'如：地图、界面、战斗' })}
       ${field('priority','优先级',p?.priority || '','select',{options:PRIORITY.map(v=>({value:v,label:v||'无'}))})}
       ${field('status','状态',p?.status || 'planning','select',{options:Object.entries(PLAN_STATUS).map(([k,v])=>({value:k,label:v.label}))})}
-      ${field('requirement_ids','关联需求编号（逗号分隔，至少 1 条）',preselectReq || (p?.requirements||[]).map(x=>x.id).join(', '), 'text', { full:true })}
-      ${field('summary','概述 (config.summary)',p?.config?.summary || '', 'text', { full:true })}
-      ${field('acceptance','验收标准 (config.acceptance)',p?.config?.acceptance || '', 'textarea', { full:true })}
-      ${field('test_cases','测试用例 JSON 数组 (config.test_cases)',p?.config?.test_cases || [], 'json', { full:true })}
+      ${field('requirement_ids','关联需求编号（逗号分隔，至少 1 条）',preselectReq || (p?.requirements||[]).map(x=>x.id).join(', '), 'text', { full:true, required:true, placeholder:'如 REQ-001, REQ-002', hint:'新计划必须先关联至少 1 条需求；保存后自动写回需求台账「关联 bug/计划」列' })}
+      ${field('summary','概述 (config.summary)',p?.config?.summary || '', 'text', { full:true, placeholder:'一句话说明这个计划要做什么' })}
+      ${field('acceptance','验收标准 (config.acceptance)',p?.config?.acceptance || '', 'textarea', { full:true, placeholder:'达到什么条件算完成' })}
+      ${field('test_cases','测试用例 JSON 数组 (config.test_cases)',p?.config?.test_cases || [], 'json', { full:true, placeholder:'[{"title":"用例1","detail":"步骤与预期"}]', hint:'完成计划前必须至少 1 条测试用例；留空表示不修改' })}
     </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
     $('#saveForm').onclick = async () => {
       try {
@@ -317,7 +323,7 @@
   function planVerify(id) {
     const m = modal('记录计划人工验证 — ' + id, `<div class="form-grid">
       ${field('result','结果','passed','select',{options:[{value:'passed',label:'通过 passed'},{value:'failed',label:'未通过 failed'}]})}
-      ${field('note','说明','','textarea',{full:true})}
+      ${field('note','说明','','textarea',{full:true, placeholder:'验了什么、依据、未覆盖项（会写入测试记录）'})}
     </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
     $('#saveForm').onclick = async () => {
       try { await api('/plans/' + encodeURIComponent(id) + '/verify', { method:'POST', body: withPid(readForm(m)) }); closeModal(); toast('验证记录已保存','success'); renderPlans(); } catch(e) { toast(e.message,'error'); }
@@ -380,19 +386,19 @@
   }
   function bugForm(b) {
     const m = modal(b ? '编辑 Bug' : '新建 Bug', `<div class="form-grid">
-      ${field('title','标题',b?.title || '', 'text', { full:true })}
-      ${field('type','分类',b?.type || '')}
+      ${field('title','标题',b?.title || '', 'text', { full:true, required:true, placeholder:'简明描述问题现象' })}
+      ${field('type','分类',b?.type || '', 'text', { placeholder:'如：界面、战斗、地图、NPC' })}
       ${field('severity','严重度',b?.severity || 'normal','select',{options:Object.entries(SEVERITY).map(([k,v])=>({value:k,label:v.label}))})}
       ${field('status','状态',b?.status || 'open','select',{options:Object.entries(BUG_STATUS).map(([k,v])=>({value:k,label:v.label}))})}
-      ${field('plan_id','关联计划 id（转需求时必填）',b?.plan_id || '')}
-      ${field('focus_reason','重点关注原因',b?.focus_reason || '')}
-      ${field('description','问题描述',b?.description || '', 'textarea', { full:true })}
-      ${field('steps','复现步骤',b?.steps || '', 'textarea', { full:true })}
-      ${field('actual','实际行为',b?.actual || '', 'textarea')}
-      ${field('expected','预期行为',b?.expected || '', 'textarea')}
-      ${field('code_location','代码位置',b?.code_location || '')}
-      ${field('source','来源',b?.source || '')}
-      ${field('env','环境',b?.env || '')}
+      ${field('plan_id','关联计划 id',b?.plan_id || '', 'text', { placeholder:'plan_xxx', hint:'status=transferred（转需求）时必填' })}
+      ${field('focus_reason','重点关注原因',b?.focus_reason || '', 'text', { placeholder:'反复出现/复发的原因' })}
+      ${field('description','问题描述',b?.description || '', 'textarea', { full:true, placeholder:'现象、根因、影响范围' })}
+      ${field('steps','复现步骤',b?.steps || '', 'textarea', { full:true, placeholder:'1. 进入地图 A  2. 触发操作  3. 观察结果' })}
+      ${field('actual','实际行为',b?.actual || '', 'textarea', { placeholder:'实际发生了什么' })}
+      ${field('expected','预期行为',b?.expected || '', 'textarea', { placeholder:'应该发生什么' })}
+      ${field('code_location','代码位置',b?.code_location || '', 'text', { placeholder:'如 scripts/core/g_combat.gd:120' })}
+      ${field('source','来源',b?.source || '', 'text', { placeholder:'截图 / 口述 / 代码核对 / 评审报告章节' })}
+      ${field('env','环境',b?.env || '', 'text', { placeholder:'如 Godot 4.7 / Windows' })}
     </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
     $('#saveForm').onclick = async () => {
       try {
@@ -407,7 +413,7 @@
     const m = modal('人工验证 Bug — ' + id, `<div class="form-grid">
       ${field('result','结果','passed','select',{options:[{value:'passed',label:'通过 passed'},{value:'failed',label:'未通过 failed'}]})}
       ${field('target_status','目标状态（可选）','','select',{options:[{value:'',label:'默认（通过→closed，未通过→open）'},...Object.entries(BUG_STATUS).map(([k,v])=>({value:k,label:v.label}))]})}
-      ${field('note','验证说明','','textarea',{full:true})}
+      ${field('note','验证说明','','textarea',{full:true, placeholder:'记录验证环境、操作路径、实际结果、截图或报告位置等'})}
     </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
     $('#saveForm').onclick = async () => {
       try {
@@ -461,13 +467,13 @@
   }
   function scriptForm(s) {
     const m = modal(s ? '编辑脚本' : '注册脚本', `<div class="form-grid">
-      ${field('name','名称',s?.name || '')}
-      ${field('type','类型',s?.type || 'unit','select',{options:SCRIPT_TYPES.map(t=>({value:t,label:t}))})}
-      ${field('command','命令',s?.command || '', 'text', { full:true })}
-      ${field('timeout','超时秒数',s?.timeout || 300, 'number')}
-      ${field('gate','执行门控',s?.gate || 'none','select',{options:[{value:'none',label:'none 默认'},{value:'confirm',label:'confirm 高风险需复核理由'}]})}
-      ${field('description','功能详细说明',s?.description || '', 'textarea', { full:true })}
-      ${field('params','静态参数 JSON',s?.params || {}, 'json', { full:true })}
+      ${field('name','名称',s?.name || '', 'text', { required:true, placeholder:'如 GUT 全量单测' })}
+      ${field('type','类型',s?.type || 'unit','select',{options:SCRIPT_TYPES.map(t=>({value:t,label:t})), required:true})}
+      ${field('command','命令',s?.command || '', 'text', { full:true, required:true, placeholder:'如 check_all.cmd --gut --test=xxx.gd 或 dotnet test', hint:'在项目目录执行，支持带引号参数；禁止 shell 注入' })}
+      ${field('timeout','超时秒数',s?.timeout || 300, 'number', { hint:'1 ~ 7200 秒；超时会终止进程树' })}
+      ${field('gate','执行门控',s?.gate || 'none','select',{options:[{value:'none',label:'none 默认'},{value:'confirm',label:'confirm 高风险需复核理由'}], hint:'confirm 表示高风险脚本：REST 与 MCP 执行前都需显式确认并填写复核理由'})}
+      ${field('description','功能详细说明',s?.description || '', 'textarea', { full:true, placeholder:'这个脚本测什么功能、环境/前置依赖、报告产物位置、注意事项等' })}
+      ${field('params','静态参数 JSON',s?.params || {}, 'json', { full:true, placeholder:'{"--plan":"DROP-003"}', hint:'JSON 键值对，展开为 --plan=DROP-003；键名仅字母数字_.-，值仅字符串/数字/布尔' })}
     </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
     $('#saveForm').onclick = async () => {
       try {
@@ -481,11 +487,11 @@
   function scriptRunForm(s) {
     const m = modal('执行确认 — ' + s.name, `<div class="detail-section"><h4>命令行预览</h4><pre class="code">$ ${esc(s.command)} ${Object.entries(s.params||{}).map(([k,v])=>esc(k+'='+v)).join(' ')}</pre></div>
       <div class="form-grid">
-      ${field('params','临时参数 JSON（null 删除静态参数，不修改脚本配置）','{}','json',{full:true})}
-      ${field('bug_id','本次关联 Bug id（可选）','')}
-      ${field('plan_id','本次关联计划 id（可选）','')}
-      ${field('mode','冲突策略','skip','select',{options:[{value:'skip',label:'skip 同一脚本在跑就跳过'},{value:'wait',label:'wait 排队等待'}]})}
-      ${s.gate === 'confirm' ? field('confirm_note','人工复核说明（高风险必填）','','textarea',{full:true}) : ''}
+      ${field('params','临时参数 JSON','{}','json',{full:true, placeholder:'{"--plan":"DROP-003"}', hint:'仅对本次执行生效，不修改脚本配置；与静态参数合并，值为 null 表示移除该静态参数'})}
+      ${field('bug_id','本次关联 Bug id（可选）','', 'text', { placeholder:'留空取脚本首个已关联 Bug；显式填值覆盖' })}
+      ${field('plan_id','本次关联计划 id（可选）','', 'text', { placeholder:'留空取 Bug 所属计划或首个已关联计划' })}
+      ${field('mode','冲突策略','skip','select',{options:[{value:'skip',label:'skip 同一脚本在跑就跳过'},{value:'wait',label:'wait 排队等待'}], hint:'门禁互斥：同脚本在跑直接 skipped，同项目其它脚本在跑进 FIFO 队列'})}
+      ${s.gate === 'confirm' ? field('confirm_note','人工复核说明（高风险必填）','','textarea',{full:true, required:true, placeholder:'说明为何执行此高风险脚本（将记入执行记录）'}) : ''}
     </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="runConfirm">确认执行</button>`);
     $('#runConfirm').onclick = async () => {
       try {
@@ -503,8 +509,8 @@
     const links = r.data || [];
     modal('脚本关联 — ' + s.name, `<div class="detail-section"><h4>已关联 (${links.length})</h4><div class="table-wrap"><table><thead><tr><th>类型</th><th>对象</th><th>标题</th><th></th></tr></thead><tbody>${links.map(l=>`<tr><td>${esc(l.source_type)}</td><td>${esc(l.source_id)}</td><td>${esc(l.source_title)}</td><td><button class="btn btn-text btn-sm" data-unlink="${esc(l.id)}">删除</button></td></tr>`).join('') || '<tr><td colspan="4">无</td></tr>'}</tbody></table></div></div>
       <div class="form-grid">
-      ${field('source_type','关联类型','bug','select',{options:[{value:'bug',label:'Bug'},{value:'plan',label:'计划'}]})}
-      ${field('source_id','目标 id','')}
+      ${field('source_type','关联类型','bug','select',{options:[{value:'bug',label:'Bug'},{value:'plan',label:'计划'}], required:true})}
+      ${field('source_id','目标 id','', 'text', { required:true, placeholder:'如 BUG-界面-045 或 plan_xxx', hint:'需与所选关联类型对应的库内编号' })}
       </div>`, `<button class="btn btn-ghost" data-close>关闭</button><button class="btn" id="addLink">添加关联</button>`);
     $$('[data-unlink]').forEach(b => b.onclick = async () => { await api('/links/' + encodeURIComponent(b.dataset.unlink) + qs(pidParam()), { method:'DELETE' }); toast('已删除','success'); scriptLinks(s); });
     $('#addLink').onclick = async () => { try { await api('/links', { method:'POST', body: withPid({ script_id:s.id, source_type:$('#f_source_type').value, source_id:$('#f_source_id').value }) }); toast('已关联','success'); scriptLinks(s); } catch(e) { toast(e.message,'error'); } };
@@ -549,6 +555,7 @@
       state._docsTotal = r.total;
       content = `<div class="toolbar" style="margin-bottom:12px">${searchBox('docs','搜索标题/路径/正文…')}
         <select class="select input-sm" data-dcat><option value="">全部分类</option>${(cats.data||[]).map(c=>`<option value="${esc(c.category)}" ${f.category===c.category?'selected':''}>${esc(c.category)} (${c.count})</option>`).join('')}</select>
+        <button class="btn btn-sm" id="addDoc">＋ 新增文档</button>
         <button class="btn btn-ghost btn-sm" id="syncLib">同步资料</button></div>
         <div class="card-grid">${list.length ? list.map(d=>`<div class="card"><div class="card-head"><div><div class="card-title">${esc(d.title)}</div><div class="card-id">${esc(d.path)}</div></div>${tag(d.category,'blue')}</div>
           <div class="card-foot"><button class="btn btn-sm" data-doc="${esc(d.id)}">查看全文</button></div></div>`).join('') : empty('暂无文档')}</div>${pageInfo('docs',r.total)}`;
@@ -559,7 +566,8 @@
       const covMap = { covered:['已覆盖','green'], in_progress:['进行中','amber'], failed:['测试未通过','red'], unlinked:['未关联需求',''] };
       content = `<div class="stat-row">${Object.entries(covMap).map(([k,v])=>`<div class="stat ${f.coverage===k?'active':''}" data-cov="${k}"><div class="stat-num">${cov[k]||0}</div><div class="stat-label">${v[0]}</div></div>`).join('')}</div>
         <div class="toolbar" style="margin-bottom:12px">${searchBox('acc','搜索编号/必须项/验收方式…')}
-        <select class="select input-sm" data-series><option value="">全部系列</option>${(series.data||[]).map(s=>`<option value="${esc(s.series)}" ${f.series===s.series?'selected':''}>${esc(s.series)} (${s.count})</option>`).join('')}</select></div>
+        <select class="select input-sm" data-series><option value="">全部系列</option>${(series.data||[]).map(s=>`<option value="${esc(s.series)}" ${f.series===s.series?'selected':''}>${esc(s.series)} (${s.count})</option>`).join('')}</select>
+        <button class="btn btn-sm" id="addAcc">＋ 新增验收条目</button></div>
         <div class="table-wrap"><table><thead><tr><th>编号</th><th>章节</th><th>必须项</th><th>禁止项</th><th>验收方式</th><th>覆盖</th><th>关联需求</th></tr></thead><tbody>
         ${list.length ? list.map(a=>`<tr><td><b>${esc(a.id)}</b></td><td>${esc(a.section)}</td><td>${esc(a.must)}</td><td>${esc(a.forbid)}</td><td>${esc(a.method)}</td><td>${statusTag(a.coverage,covMap)}</td><td>${(a.requirement_ids||[]).map(x=>tag(x)).join(' ')}</td></tr>`).join('') : '<tr><td colspan="7">无</td></tr>'}
         </tbody></table></div>${pageInfo('acc',r.total)}`;
@@ -576,12 +584,51 @@
       bindPager(root,'docs',state._docsTotal || 0,renderLibrary);
       bindSearch(root,'docs',renderLibrary);
       $('[data-dcat]',root).onchange = e => { state.filter.library = { ...f, category: e.target.value }; state.page.docs = 1; renderLibrary(); };
+      if ($('#addDoc')) $('#addDoc').onclick = docForm;
       $$('[data-doc]',root).forEach(b => b.onclick = async () => { const d = (await api('/docs/' + encodeURIComponent(b.dataset.doc) + qs(pidParam()))).data; modal(d.title + ' — ' + d.path, `<div class="md">${esc(d.content)}</div>`); });
     } else {
       bindPager(root,'acc',r.total || 0,renderLibrary); bindSearch(root,'acc',renderLibrary);
       $$('[data-cov]',root).forEach(b => b.onclick = () => { state.filter.library = { ...f, coverage: f.coverage === b.dataset.cov ? '' : b.dataset.cov }; state.page.acc = 1; renderLibrary(); });
       $('[data-series]',root).onchange = e => { state.filter.library = { ...f, series: e.target.value }; state.page.acc = 1; renderLibrary(); };
+      if ($('#addAcc')) $('#addAcc').onclick = accForm;
     }
+  }
+
+  function docForm() {
+    const m = modal('新增文档', `<div class="form-grid">
+      ${field('title','文档标题','','text',{full:true, placeholder:'省略时取正文首个 # 一级标题'})}
+      ${field('category','分类','','select',{options:[{value:'',label:'自动按路径规则归类'},...ValidationDocCategories().map(c=>({value:c,label:c}))], hint:'省略时按路径规则归类'})}
+      ${field('path','项目内相对路径','','text',{full:true, placeholder:'如 docs/decisions/ADR-001.md 或 docs/auto-test/补充说明.md', hint:'以 .md 结尾、项目内相对路径；不能含 .. 或指向 .dev-board/.git/node_modules；省略时自动归类'})}
+      ${field('content','Markdown 正文','','textarea',{full:true, required:true, placeholder:'# 标题\n\n正文内容…', hint:'保存时回写项目内 .md 源文件并入库'})}
+    </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
+    $('#saveForm').onclick = async () => {
+      try {
+        const body = readForm(m);
+        if (!body.title) delete body.title;
+        if (!body.category) delete body.category;
+        if (!body.path) delete body.path;
+        await api('/docs', { method:'POST', body: withPid(body) });
+        closeModal(); toast('文档已保存','success'); renderLibrary();
+      } catch(e) { toast(e.message,'error'); }
+    };
+  }
+  function ValidationDocCategories() { return ['需求规格','规范','决策','设计','资产目录','计划索引','评审报告','测试报告','Bug 记录']; }
+  function accForm() {
+    const m = modal('新增验收条目', `<div class="form-grid">
+      ${field('id','验收编号','','text',{required:true, placeholder:'如 A22、ELEM-1（只允许字母数字点短横线）'})}
+      ${field('section','章节','','text',{full:true, placeholder:'如 1. 基础交互（PRD §15.1）', hint:'省略时归入文末「补充验收条目」章节'})}
+      ${field('must','必须项 / 验收项','','textarea',{full:true, required:true, placeholder:'正向行为要求'})}
+      ${field('forbid','禁止项 / 边界','','textarea',{full:true, placeholder:'禁止出现的行为或边界条件'})}
+      ${field('method','验收方式','','text',{placeholder:'如 自动测试 / 人工走查'})}
+      ${field('status','状态','','text',{placeholder:'如 待验证'})}
+    </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
+    $('#saveForm').onclick = async () => {
+      try {
+        const body = readForm(m);
+        await api('/acceptance', { method:'POST', body: withPid(body) });
+        closeModal(); toast('验收条目已保存','success'); renderLibrary();
+      } catch(e) { toast(e.message,'error'); }
+    };
   }
 
   // ─── AI 设置 ───
@@ -602,11 +649,11 @@
   }
   function modelForm(m, all) {
     const modalEl = modal(m ? '编辑模型' : '添加模型', `<div class="form-grid">
-      ${field('id','ID',m?.id || 'm'+Date.now(),'text',{full:true})}
-      ${field('name','名称',m?.name || '')}
-      ${field('model','模型名',m?.model || '')}
-      ${field('base_url','Base URL',m?.base_url || '', 'text', { full:true, placeholder:'https://api.example.com/v1' })}
-      ${field('api_key','API Key（*** 表示保留原值）',m?.api_key || '', 'text', { full:true })}
+      ${field('id','ID',m?.id || 'm'+Date.now(),'text',{full:true, required:true, placeholder:'唯一标识，如 default 或 m1730000000000'})}
+      ${field('name','名称',m?.name || '', 'text', { required:true, placeholder:'如 DeepSeek / 默认模型' })}
+      ${field('model','模型名',m?.model || '', 'text', { required:true, placeholder:'如 gpt-4o-mini / deepseek-chat' })}
+      ${field('base_url','Base URL',m?.base_url || '', 'text', { full:true, placeholder:'如 https://api.openai.com/v1 或本机网关地址', hint:'OpenAI 兼容 chat completions 端点，自动补 /chat/completions' })}
+      ${field('api_key','API Key',m?.api_key || '', 'text', { full:true, placeholder:'编辑时填 *** 或留空表示保留原值', hint:'仅保存在服务端 config/ai-config.json，界面脱敏显示' })}
     </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
     $('#saveForm').onclick = async () => {
       try {

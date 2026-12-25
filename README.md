@@ -160,8 +160,9 @@ dev-board/
 
 ## 验证
 
-`tests/e2e.py` 对 NativeAOT 产物执行全链路回归（静态前端、项目、需求、验收、计划闭环门槛、脚本执行与门禁互斥、Bug 人工验证、文档回写、审批队列），28 项断言全绿；MCP HTTP `/mcp` 与 `--stdio` 均返回 47 工具且与 REST 共享同一份数据。
+`tests/e2e.py` 对 NativeAOT 产物执行全链路回归（静态前端、项目、需求、验收、计划闭环门槛、脚本执行与门禁互斥、Bug 人工验证、文档回写、审批队列、Ctrl+C/SIGINT 正常退出），29 项断言全绿；`tests/frontend_check.py` 检查静态前端取消按钮、必填标记与提示文案；MCP HTTP `/mcp` 与 `--stdio` 均返回 47 工具且与 REST 共享同一份数据。
 
 ```bash
 python3 tests/e2e.py
+python3 tests/frontend_check.py
 ```

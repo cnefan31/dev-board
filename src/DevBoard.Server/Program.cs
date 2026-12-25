@@ -84,11 +84,30 @@ public static class Program
         server.OnUnhandledException((ex, req) => Console.Error.WriteLine($"[server error] {req.Method} {req.Path}: {ex}"));
         ApiRoutes.Map(server, mgr, ws, token);
 
+        using var shutdown = new CancellationTokenSource();
+        ConsoleCancelEventHandler onCancel = (_, e) =>
+        {
+            e.Cancel = true;
+            Console.WriteLine("\n[dev-board] 收到 Ctrl+C，正在停止服务…");
+            try { shutdown.Cancel(); } catch (ObjectDisposedException) { }
+        };
+        Console.CancelKeyPress += onCancel;
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { shutdown.Cancel(); } catch (ObjectDisposedException) { }
+        };
+
         server.Listen(host, port);
         await server.StartAsync();
         Console.WriteLine($"dev-board (REST + MCP /mcp + stdio + NanoHttp + PicoDB) listening on http://{host}:{port}");
-        Console.CancelKeyPress += (_, e) => { e.Cancel = true; _ = server.StopAsync(); };
-        await Task.Delay(Timeout.Infinite);
+
+        try { await Task.Delay(Timeout.Infinite, shutdown.Token); }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            Console.CancelKeyPress -= onCancel;
+            Console.WriteLine("[dev-board] 服务已停止");
+        }
     }
 
     private static bool FixedTimeEqualsAny(params string[] values)

@@ -104,7 +104,14 @@ dec=req("POST","/api/approvals/"+ap["id"]+"/decide",{"project_id":pid,"approved"
 check("approve applied", dec["status"]=="approved" and req("GET","/api/scripts/"+sc["id"],{"project_id":pid})["data"]["description"]=="新说明")
 
 # token auth check (separate server would be needed; skip)
-srv.terminate()
-try: srv.wait(timeout=5)
-except: srv.kill()
+# Ctrl+C / SIGINT 正常退出
+import signal
+srv.send_signal(signal.SIGINT)
+try:
+    out = srv.communicate(timeout=8)[0]
+except subprocess.TimeoutExpired:
+    srv.kill()
+    raise AssertionError("SIGINT 未能退出服务")
+check("ctrl+c 退出码 0", srv.returncode == 0, str(srv.returncode))
+
 print("\nALL", len(checks), "CHECKS PASSED")
