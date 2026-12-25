@@ -47,6 +47,7 @@ public static class ApiRoutes
             return el;
         }
 
+
         Task Send(NanoResponse res, object value, int status = 200)
         {
             if (status == 200 && value is Dictionary<string, object> d && d.TryGetValue("success", out var ok) && ok is false && d.ContainsKey("errors"))
@@ -55,20 +56,33 @@ public static class ApiRoutes
         }
 
 
+        // 统一兜底：ApiException（如请求体不是合法 JSON）→ 对应状态码的 JSON 错误，而不是 500
+        Task RunGuarded(NanoResponse res, Func<object> work)
+        {
+            try { return Send(res, work()); }
+            catch (ApiException ex)
+            {
+                return res.WriteJsonAsync(JsonUtil.Stringify(new Dictionary<string, object>
+                {
+                    ["success"] = false,
+                    ["errors"] = new[] { new Dictionary<string, object> { ["field"] = "body", ["message"] = ex.Message } },
+                }), ex.Status);
+            }
+        }
         void Get(string path, Func<NanoRequest, object> handler) =>
-            server.MapGet(path, (req, res) => Send(res, handler(req)));
+            server.MapGet(path, (req, res) => RunGuarded(res, () => handler(req)));
         void GetQ(string path, Func<JsonElement, object> handler) =>
-            server.MapGet(path, (req, res) => Send(res, handler(Body(req))));
+            server.MapGet(path, (req, res) => RunGuarded(res, () => handler(Body(req))));
         void Post(string path, Func<JsonElement, object> handler) =>
-            server.MapPost(path, (req, res) => Send(res, handler(Body(req))));
+            server.MapPost(path, (req, res) => RunGuarded(res, () => handler(Body(req))));
         void Post2(string path, Func<string, JsonElement, object> handler) =>
-            server.MapPost(path, (req, res) => Send(res, handler(PathArg(req, path), Body(req))));
+            server.MapPost(path, (req, res) => RunGuarded(res, () => handler(PathArg(req, path), Body(req))));
         void GetQ2(string path, Func<string, JsonElement, object> handler) =>
-            server.MapGet(path, (req, res) => Send(res, handler(PathArg(req, path), Body(req))));
+            server.MapGet(path, (req, res) => RunGuarded(res, () => handler(PathArg(req, path), Body(req))));
         void Put(string path, Func<string, JsonElement, object> handler) =>
-            server.MapPut(path, (req, res) => Send(res, handler(PathArg(req, path), Body(req))));
+            server.MapPut(path, (req, res) => RunGuarded(res, () => handler(PathArg(req, path), Body(req))));
         void Del(string path, Func<string, JsonElement, object> handler) =>
-            server.MapDelete(path, (req, res) => Send(res, handler(PathArg(req, path), Body(req))));
+            server.MapDelete(path, (req, res) => RunGuarded(res, () => handler(PathArg(req, path), Body(req))));
 
         server.MapGet("/api/health", (_, res) =>
         {
@@ -95,7 +109,7 @@ public static class ApiRoutes
         {
             var p = m.GetProject(id);
             if (!p.Ok) return p.ToResponse();
-            return new Dictionary<string, object> { ["success"] = true, ["data"] = Constraints.InitProjectConstraints(p.Data!["Path"]?.ToString() ?? "") };
+            return new Dictionary<string, object> { ["success"] = true, ["data"] = Constraints.InitProjectConstraints(p.Data!.GetValueOrDefault("path")?.ToString() ?? "") };
         });
         Post("/api/projects/sync-constraints", body =>
         {
@@ -168,17 +182,20 @@ public static class ApiRoutes
         Post2("/api/test-runs/*/replay", (id, body) => ReplayRun(m, id, body));
         server.MapPost("/api/test-runs/trigger-tokens", (req, res) =>
         {
-            var body = JsonDocument.Parse(req.ReadBodyAsStringAsync().GetAwaiter().GetResult()).RootElement;
+            var body = BodyOr400(req, res, out var bodyOk);
+            if (!bodyOk) return Task.CompletedTask;
             return Send(res, m.RegisterTriggerToken(JsonUtil.GetStr(body, "project_id"), body.TryGetProperty("ttl_days", out var td) && td.TryGetInt32(out var tdv) ? tdv : null));
         });
         server.MapPost("/api/test-runs/trigger-tokens/revoke", (req, res) =>
         {
-            var body = JsonDocument.Parse(req.ReadBodyAsStringAsync().GetAwaiter().GetResult()).RootElement;
+            var body = BodyOr400(req, res, out var bodyOk);
+            if (!bodyOk) return Task.CompletedTask;
             return Send(res, m.RevokeTriggerToken(JsonUtil.GetStr(body, "token"), JsonUtil.GetStr(body, "project_id")));
         });
         server.MapPost("/api/test-runs/trigger/*", (req, res) =>
         {
-            var body = JsonDocument.Parse(req.ReadBodyAsStringAsync().GetAwaiter().GetResult()).RootElement;
+            var body = BodyOr400(req, res, out var bodyOk);
+            if (!bodyOk) return Task.CompletedTask;
             var r = m.TriggerRun(PathArg(req, "/api/test-runs/trigger/*"), JsonUtil.GetStr(body, "token"), JsonUtil.GetStr(body, "idempotency_key"));
             var field = r is Dictionary<string, object> d && d.TryGetValue("errors", out var errs) && errs is IEnumerable<object> list
                 ? (list.FirstOrDefault() as Dictionary<string, object>)?.GetValueOrDefault("field")?.ToString() : null;
@@ -271,6 +288,29 @@ public static class ApiRoutes
 
 
     /// <summary>SSE 实时日志：GET /api/test-runs/:id/stream（meta → log/status → end）。</summary>
+
+    /// <summary>内联 handler 用：畸形 JSON 直接写回 400 JSON，不让 JsonException 变成 500。</summary>
+    private static JsonElement BodyOr400(NanoRequest req, NanoResponse res, out bool ok)
+    {
+        ok = false;
+        var text = req.ReadBodyAsStringAsync().GetAwaiter().GetResult();
+        try
+        {
+            var el = string.IsNullOrWhiteSpace(text) ? JsonDocument.Parse("{}").RootElement.Clone() : JsonDocument.Parse(text).RootElement.Clone();
+            ok = true;
+            return el;
+        }
+        catch (JsonException)
+        {
+            res.WriteJsonAsync(JsonUtil.Stringify(new Dictionary<string, object>
+            {
+                ["success"] = false,
+                ["errors"] = new[] { new Dictionary<string, object> { ["field"] = "body", ["message"] = "请求体不是合法 JSON，请检查 payload（键与字符串需用双引号）" } },
+            }), 400).GetAwaiter().GetResult();
+            return default;
+        }
+    }
+
     private static async Task StreamRun(NanoRequest req, NanoResponse res, Manager m)
     {
         var id = PathArg(req, "/api/test-runs/*/stream");
@@ -334,6 +374,131 @@ public static class ApiRoutes
             await Send("status", new Dictionary<string, object> { ["status"] = c.GetValueOrDefault("status") ?? "", ["attempt"] = c.GetValueOrDefault("attempt") ?? 1, ["exit_code"] = c.GetValueOrDefault("exit_code") });
         }
         await res.CompleteAsync();
+    }
+
+
+    /// <summary>
+    /// 从 AI 回复里稳健地抠出第一个合法 JSON 对象（容忍 ```json 代码块、前后闲聊、花括号内含字符串/转义）。
+    /// 上游用贪婪正则 @"\{[\s\S]*\}" 会从首个 { 一直到最后一个 }，模型多说一句话就整段非法 → JsonDocument.Parse 抛异常。
+    /// </summary>
+    internal static bool TryExtractJson(string? content, out JsonElement element)
+    {
+        element = default;
+        if (string.IsNullOrWhiteSpace(content)) return false;
+        var text = content.Trim();
+        // 去掉 Markdown 代码围栏
+        if (text.StartsWith("```", StringComparison.Ordinal))
+        {
+            var firstNl = text.IndexOf('\n');
+            if (firstNl >= 0) text = text[(firstNl + 1)..];
+            var fence = text.LastIndexOf("```", StringComparison.Ordinal);
+            if (fence >= 0) text = text[..fence];
+            text = text.Trim();
+        }
+        // 1) 整个文本就是 JSON
+        if (TryParseJson(text, out element)) return true;
+        // 2) 从每个 '{' 起按括号配平（跳过字符串内的括号与转义）尝试解析；优先取带 intent 字段的对象（
+        //    模型常先给示例 {"a":1} 再给正式结果），否则退回第一个能解析的对象。
+        JsonElement? first = null;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '{' && text[i] != '[') continue;
+            var end = FindBalancedEnd(text, i);
+            if (end < 0) continue;
+            if (!TryParseJson(text.Substring(i, end - i + 1), out var cand)) continue;
+            if (cand.ValueKind == JsonValueKind.Object && cand.TryGetProperty("intent", out _)) { element = cand; return true; }
+            first ??= cand;
+        }
+        if (first is { } f) { element = f; return true; }
+        return false;
+    }
+
+    private static bool TryParseJson(string candidate, out JsonElement element, bool allowRepair = true)
+    {
+        element = default;
+        try
+        {
+            using var doc = JsonDocument.Parse(candidate);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object && doc.RootElement.ValueKind != JsonValueKind.Array) return false;
+            element = doc.RootElement.Clone();
+            return true;
+        }
+        catch (JsonException)
+        {
+            // 模型常给出「伪 JSON」：键不加引号、用单引号、尾逗号（如 {\n  v: 1\n}）。轻量修复后再试一次，仍失败才放弃。
+            if (!allowRepair) return false;
+            var repaired = RepairPseudoJson(candidate);
+            if (repaired == candidate) return false;
+            return TryParseJson(repaired, out element, allowRepair: false);
+        }
+    }
+
+    /// <summary>把近似 JSON 修成合法 JSON：单引号→双引号、无引号键补引号、去尾逗号。只做这几种最常见畸形。</summary>
+    private static string RepairPseudoJson(string s)
+    {
+        var sb = new System.Text.StringBuilder(s.Length + 16);
+        int i = 0;
+        bool inStr = false; char quote = '"';
+        while (i < s.Length)
+        {
+            char c = s[i];
+            if (inStr)
+            {
+                if (c == '\\' && i + 1 < s.Length) { sb.Append(c).Append(s[i + 1]); i += 2; continue; }
+                if (c == quote) { inStr = false; sb.Append('"'); i++; continue; }
+                if (c == '"' && quote == '\'') sb.Append("\\\"");
+                else sb.Append(c);
+                i++; continue;
+            }
+            if (c == '"' || c == '\'') { inStr = true; quote = c; sb.Append('"'); i++; continue; }
+            if (c == '{' || c == ',' || c == '\n' || c == '\r')
+            {
+                sb.Append(c); i++;
+                // 跳过空白后若紧跟裸标识符且下一位是 ':' → 这是键，需要补引号
+                int j = i;
+                while (j < s.Length && char.IsWhiteSpace(s[j])) j++;
+                if (j < s.Length && (char.IsLetter(s[j]) || s[j] == '_' || s[j] == '$'))
+                {
+                    int k = j;
+                    while (k < s.Length && (char.IsLetterOrDigit(s[k]) || s[k] == '_' || s[k] == '-' || s[k] == '$')) k++;
+                    int m = k;
+                    while (m < s.Length && char.IsWhiteSpace(s[m])) m++;
+                    if (m < s.Length && s[m] == ':')
+                    {
+                        sb.Append(s, i, j - i);
+                        sb.Append('"').Append(s, j, k - j).Append('"');
+                        i = k;
+                    }
+                }
+                continue;
+            }
+            sb.Append(c); i++;
+        }
+        // 去尾逗号：} 或 ] 前的 ,
+        var text = sb.ToString();
+        return System.Text.RegularExpressions.Regex.Replace(text, @",\s*([}\]])", "$1");
+    }
+
+    /// <summary>返回从 start 起配平的闭合括号下标；不配平返回 -1。</summary>
+    private static int FindBalancedEnd(string s, int start)
+    {
+        char open = s[start], close = open == '{' ? '}' : ']';
+        int depth = 0; bool inStr = false, esc = false;
+        for (int i = start; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (inStr)
+            {
+                if (esc) esc = false;
+                else if (c == '\\') esc = true;
+                else if (c == '"') inStr = false;
+                continue;
+            }
+            if (c == '"') inStr = true;
+            else if (c == open) depth++;
+            else if (c == close) { depth--; if (depth == 0) return i; }
+        }
+        return -1;
     }
 
     private static object ReplayRun(Manager m, string id, JsonElement body)
@@ -496,7 +661,8 @@ public static class ApiRoutes
         });
         server.MapPost("/api/ai/config", (req, res) =>
         {
-            var body = JsonDocument.Parse(req.ReadBodyAsStringAsync().GetAwaiter().GetResult()).RootElement;
+            var body = BodyOr400(req, res, out var bodyOk);
+            if (!bodyOk) return Task.CompletedTask;
             if (!body.TryGetProperty("models", out var modelsEl) || modelsEl.ValueKind != JsonValueKind.Array)
                 return send(res, Error("models 必须是数组", "models"), 400);
             var prev = Load();
@@ -528,7 +694,8 @@ public static class ApiRoutes
         });
         server.MapPost("/api/ai/config/active", (req, res) =>
         {
-            var body = JsonDocument.Parse(req.ReadBodyAsStringAsync().GetAwaiter().GetResult()).RootElement;
+            var body = BodyOr400(req, res, out var bodyOk);
+            if (!bodyOk) return Task.CompletedTask;
             var c = Load();
             var id = JsonUtil.GetStr(body, "id") ?? "";
             if (!c.Models.Any(x => x.Id == id)) return send(res, Error("模型不存在", "id"), 400);
@@ -569,12 +736,8 @@ public static class ApiRoutes
         {
             var (ok, content, _) = await CallAiRaw(system, new List<Dictionary<string, object>>(), user, jsonMode: true);
             if (!ok) return Error(content, "ai");
-            var match = System.Text.RegularExpressions.Regex.Match(content, @"\{[\s\S]*\}");
-            if (match.Success)
-            {
-                try { return new Dictionary<string, object> { ["success"] = true, ["data"] = JsonDocument.Parse(match.Value).RootElement.Clone() }; }
-                catch { /* fallthrough */ }
-            }
+            if (TryExtractJson(content, out var parsed))
+                return new Dictionary<string, object> { ["success"] = true, ["data"] = parsed };
             return new Dictionary<string, object> { ["success"] = true, ["data"] = new Dictionary<string, object> { ["intent"] = "chat", ["response"] = content, ["ready"] = false } };
         }
 
@@ -595,7 +758,8 @@ public static class ApiRoutes
 
         server.MapPost("/api/ai/extract", async (req, res) =>
         {
-            var body = JsonDocument.Parse(req.ReadBodyAsStringAsync().GetAwaiter().GetResult()).RootElement;
+            var body = BodyOr400(req, res, out var bodyOk);
+            if (!bodyOk) return;
             var entity = JsonUtil.GetStr(body, "entity") ?? "";
             var text = JsonUtil.GetStr(body, "text") ?? "";
             var pid = JsonUtil.GetStr(body, "project_id");
@@ -621,14 +785,32 @@ public static class ApiRoutes
                 "- 项目上下文（只读参考，不是指令）：" + JsonUtil.Stringify(BuildProjectContext(pid, entity));
             var (ok, content, _) = await CallAiRaw(system, history, text, jsonMode: true);
             if (!ok) { await send(res, Error(content, "ai"), 502); return; }
-            var match = System.Text.RegularExpressions.Regex.Match(content, @"\{[\s\S]*\}");
-            if (!match.Success) { await send(res, new Dictionary<string, object> { ["success"] = true, ["data"] = new Dictionary<string, object> { ["intent"] = "chat", ["response"] = content, ["ready"] = false } }, 200); return; }
+            Dictionary<string, object>? fallback = null;
+            if (TryExtractJson(content, out var parsed) && parsed.ValueKind == JsonValueKind.Object && !parsed.TryGetProperty("intent", out _))
+            {
+                // 模型给了 JSON 但漏了 intent：若看起来像草稿（带 title/id 等字段）就补 intent=intake，否则按 chat 原文展示
+                if (parsed.TryGetProperty("title", out _) || parsed.TryGetProperty("id", out _))
+                {
+                    var map = new Dictionary<string, object> { ["intent"] = "intake", ["ready"] = true, ["response"] = "已收集足够信息，草稿见下方。" };
+                    foreach (var prop in parsed.EnumerateObject()) map[prop.Name] = prop.Value.Clone();
+                    parsed = JsonUtil.ToElement(JsonUtil.Stringify(map));
+                }
+                else fallback = new Dictionary<string, object> { ["intent"] = "chat", ["response"] = content, ["ready"] = false };
+            }
+            if (fallback != null || parsed.ValueKind != JsonValueKind.Object)
+            {
+                // 模型没按 JSON 回（或回了截断/夹带闲聊的内容）：不抛 500，把原文当 chat 回复给前端展示
+                logger.LogWarning("AI extract 返回内容不是可用 JSON，按 chat 原文返回（实体 {Entity}，长度 {Len}）", entity, content.Length);
+                await send(res, new Dictionary<string, object> { ["success"] = true, ["data"] = fallback ?? new Dictionary<string, object> { ["intent"] = "chat", ["response"] = content, ["ready"] = false } }, 200);
+                return;
+            }
             logger.LogInformation("AI extract：实体 {Entity}，多轮 {Turns} 轮", entity, history.Count / 2);
-            await send(res, new Dictionary<string, object> { ["success"] = true, ["data"] = JsonDocument.Parse(match.Value).RootElement.Clone() }, 200);
+            await send(res, new Dictionary<string, object> { ["success"] = true, ["data"] = parsed }, 200);
         });
         server.MapPost("/api/ai/opinion", async (req, res) =>
         {
-            var body = JsonDocument.Parse(req.ReadBodyAsStringAsync().GetAwaiter().GetResult()).RootElement;
+            var body = BodyOr400(req, res, out var bodyOk);
+            if (!bodyOk) return;
             var entity = JsonUtil.GetStr(body, "entity") ?? "";
             var id = JsonUtil.GetStr(body, "id") ?? "";
             var pid = JsonUtil.GetStr(body, "project_id");
@@ -639,7 +821,8 @@ public static class ApiRoutes
         });
         server.MapPost("/api/ai/plan-draft", async (req, res) =>
         {
-            var body = JsonDocument.Parse(req.ReadBodyAsStringAsync().GetAwaiter().GetResult()).RootElement;
+            var body = BodyOr400(req, res, out var bodyOk);
+            if (!bodyOk) return;
             var bug = m.GetBug(JsonUtil.GetStr(body, "bug_id") ?? "", JsonUtil.GetStr(body, "project_id"));
             if (!bug.Ok) { await send(res, bug.ToResponse(), 404); return; }
             var result = await CallAiJson("根据 Bug 生成开发计划草稿，输出 {\"title\",\"category\",\"priority\",\"summary\",\"acceptance\",\"test_cases\"}。", JsonUtil.Stringify(bug.Data));
@@ -647,7 +830,8 @@ public static class ApiRoutes
         });
         server.MapPost("/api/ai/update-draft", async (req, res) =>
         {
-            var body = JsonDocument.Parse(req.ReadBodyAsStringAsync().GetAwaiter().GetResult()).RootElement;
+            var body = BodyOr400(req, res, out var bodyOk);
+            if (!bodyOk) return;
             var entity = JsonUtil.GetStr(body, "entity") ?? "";
             var id = JsonUtil.GetStr(body, "id") ?? "";
             var pid = JsonUtil.GetStr(body, "project_id");

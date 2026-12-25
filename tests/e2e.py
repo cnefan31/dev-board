@@ -95,6 +95,18 @@ check("transferred requires plan_id", any(e["field"]=="plan_id" for e in bad["er
 v=req("POST","/api/bugs/"+b["id"]+"/verify",{"project_id":pid,"result":"passed","note":"已复测"})["data"]
 check("bug manual verify", v["bug"]["status"]=="closed" and v["run"]["kind"]=="manual")
 
+# 畸形 JSON 请求体 → 400 JSON 错误（而不是 500）
+for _path in ["/api/projects", "/api/bugs", "/api/ai/extract", "/api/ai/config", "/api/test-runs/trigger-tokens"]:
+    _r = urllib.request.Request(BASE+_path, data=b"{bad json", method="POST", headers={"Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(_r); _code, _body = 200, ""
+    except urllib.error.HTTPError as _e:
+        _code, _body = _e.code, _e.read().decode()
+    _msg = ""
+    try: _msg = json.loads(_body)["errors"][0]["message"]
+    except Exception: _msg = _body[:80]
+    check("畸形 JSON 返回 400 "+_path, _code == 400 and "不是合法 JSON" in _msg, f"{_code} {_msg[:60]}")
+
 # 附件上传 → Bug 详情带出附件 → 下载内容一致 → 删除
 import uuid, io
 _boundary = "----e2e" + uuid.uuid4().hex
@@ -144,6 +156,46 @@ check("ai status configured", _st["configured"] is True and _st["activeName"]=="
 # 还原 AI.Models 为空，避免把测试模型留在产物配置里
 req("POST","/api/ai/config",{"active":"","models":[]})
 check("ai config 清空后未配置", req("GET","/api/ai/status")["data"]["configured"] is False)
+
+# init-constraints 路由（曾因用 PascalCase 键 Path 取项目路径而 500）
+ic=req("POST","/api/projects/"+pid+"/init-constraints",{})
+check("init-constraints 路由 200", ic.get("success") is True and ic["data"].get("agents_md") is not None, str(ic)[:160])
+
+# AI extract 走本地 mock OpenAI 兼容服务：正常 JSON / 非 JSON 兜底都不能 500
+import threading, http.server as _hs
+_mock_mode = {"mode": "json"}
+class _MockAi(_hs.BaseHTTPRequestHandler):
+    def do_POST(self):
+        _n = int(self.headers.get("Content-Length", "0")); self.rfile.read(_n)
+        if _mock_mode["mode"] == "json":
+            content = '{"intent":"intake","response":"已理解，缺优先级","ready":false,"title":"AI 草稿 Bug"}'
+        elif _mock_mode["mode"] == "pseudo":
+            content = '{\n    intent: "intake",\n    ready: true,\n    title: "伪 JSON 草稿"\n}'
+        elif _mock_mode["mode"] == "nointent":
+            content = '{"title":"漏 intent 的草稿","severity":"high"}'
+        else:
+            content = '好的，我理解为 {intent: intake, 未加引号的伪 JSON} 请补充严重度'
+        body = json.dumps({"choices":[{"message":{"role":"assistant","content":content}}]}).encode()
+        self.send_response(200); self.send_header("Content-Type","application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+_srv = _hs.ThreadingHTTPServer(("127.0.0.1", 0), _MockAi)
+_mock_port = _srv.server_address[1]
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+req("POST","/api/ai/config",{"models":[{"id":"mock","name":"Mock","base_url":"http://127.0.0.1:%d/v1" % _mock_port,"api_key":"sk-mock","model":"mock-1"}]})
+ex1=req("POST","/api/ai/extract",{"entity":"bug","project_id":pid,"text":"地图 A 的 BOSS 不掉血"})
+check("ai extract 解析 JSON", ex1["data"].get("intent")=="intake" and ex1["data"].get("title")=="AI 草稿 Bug", str(ex1)[:160])
+_mock_mode["mode"]="prose"
+ex2=req("POST","/api/ai/extract",{"entity":"plan","project_id":pid,"text":"给这个 bug 排个计划"})
+check("ai extract 非 JSON 不 500（兜底 chat）", ex2.get("success") is True and ex2["data"].get("intent")=="chat" and "请补充严重度" in ex2["data"].get("response",""), str(ex2)[:160])
+# 模型返回「伪 JSON」（键不带引号，用户实际报的 500）也不能 500；漏 intent 的草稿对象按 intake 处理
+_mock_mode["mode"]="pseudo"
+_px=req("POST","/api/ai/extract",{"entity":"plan","project_id":pid,"text":"排个计划"})
+check("ai extract 伪 JSON 不 500", _px.get("success") is True, str(_px)[:120])
+_mock_mode["mode"]="nointent"
+_pn=req("POST","/api/ai/extract",{"entity":"bug","project_id":pid,"text":"再描述一个 bug"})
+check("ai extract 漏 intent 的草稿按 intake", _pn["data"].get("intent")=="intake" and _pn["data"].get("title")=="漏 intent 的草稿", str(_pn)[:160])
+_srv.shutdown(); _srv.server_close()
+req("POST","/api/ai/config",{"active":"","models":[]})
 
 # token auth check (separate server would be needed; skip)
 # Ctrl+C / SIGINT 正常退出
