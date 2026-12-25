@@ -907,5 +907,19 @@
     if (t !== null) { localStorage.setItem('db_token', t.trim()); location.reload(); }
   };
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+  // 访问令牌：支持用 ?token=xxx 打开页面（首次进入即存进 localStorage 并从地址栏抹掉），之后自动带 Bearer
+  (function captureTokenFromUrl() {
+    try {
+      const u = new URL(location.href);
+      const t = u.searchParams.get('token');
+      if (t) {
+        localStorage.setItem('db_token', t.trim());
+        u.searchParams.delete('token');
+        history.replaceState(null, '', u.pathname + u.search + u.hash);
+      }
+    } catch { /* 忽略 */ }
+  })();
+
   (async () => { await loadProjects(); onHash(); })();
 })();
