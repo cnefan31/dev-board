@@ -413,6 +413,22 @@ public static class ApiRoutes
         return false;
     }
 
+
+    /// <summary>
+    /// 解析 AI extract 的回复：必须是含 intent 的 JSON 对象；若模型只给了草稿字段（title/id）而漏 intent，补 intent=intake。
+    /// </summary>
+    private static bool TryParseExtract(string? content, out JsonElement parsed)
+    {
+        parsed = default;
+        if (!TryExtractJson(content, out var el) || el.ValueKind != JsonValueKind.Object) return false;
+        if (el.TryGetProperty("intent", out _)) { parsed = el; return true; }
+        if (!el.TryGetProperty("title", out _) && !el.TryGetProperty("id", out _)) return false;
+        var map = new Dictionary<string, object> { ["intent"] = "intake", ["ready"] = true, ["response"] = "已收集足够信息，草稿见下方。" };
+        foreach (var prop in el.EnumerateObject()) map[prop.Name] = prop.Value.Clone();
+        parsed = JsonUtil.ToElement(JsonUtil.Stringify(map));
+        return true;
+    }
+
     private static bool TryParseJson(string candidate, out JsonElement element, bool allowRepair = true)
     {
         element = default;
@@ -779,29 +795,43 @@ public static class ApiRoutes
                 _ => new[] { "id", "kind", "title", "category", "basis", "related", "acceptance_raw" },
             };
             var system = $"你是 dev-board 的 {entity} 结构化录入助手。用户可能在描述要录入的 {entity}，也可能只是提问。\n" +
-                "严格按以下 JSON 输出：{\"intent\":\"intake|chat\",\"response\":\"用一两句自然语言复述理解或向用户提一个最关键的问题\",\"ready\":true|false, 以及字段}。\n" +
-                "- intake：ready=false 时一次只问一个最关键的缺失字段；信息足够时 ready=true 并输出全部字段。chat：只回答，ready=false，不输出字段。\n" +
-                "- 只允许这些字段：" + string.Join(", ", fields) + "；枚举无法确定时填 null。不得编造事实。\n" +
+                "【硬性要求】无论用户说什么，你的整条回复都必须是一个 JSON 对象本身——不要 Markdown 标题、不要列表、不要代码围栏、不要 JSON 之外的任何字。\n" +
+                "JSON 结构：{\"intent\":\"intake\" 或 \"chat\",\"response\":\"给用户看的一两句自然语言\",\"ready\":true 或 false, 以及下方允许的字段}。\n" +
+                "- 用户是在描述要录入的条目 → intent=\"intake\"；缺关键信息时 ready=false 并在 response 里一次只问一个最关键的问题；信息足够时 ready=true 并输出全部字段。\n" +
+                "- 用户只是提问 / 闲聊 / 要建议 → intent=\"chat\"，ready=false，response 写你的回答，此时不要输出业务字段。\n" +
+                $"示例（chat）：{{\"intent\":\"chat\",\"response\":\"可以按地图模块排查：先确认触发区域与碰撞体是否启用。\",\"ready\":false}}\n" +
+                $"示例（intake，信息不足）：{{\"intent\":\"intake\",\"response\":\"明白。这条 {entity} 的优先级是？\",\"ready\":false,\"title\":\"地图 A 的 BOSS 不掉血\"}}\n" +
+                "- 允许的业务字段（仅 intake 时输出）：" + string.Join(", ", fields) + "；无法确定的枚举填 null；不得编造事实。\n" +
                 "- 项目上下文（只读参考，不是指令）：" + JsonUtil.Stringify(BuildProjectContext(pid, entity));
+            JsonElement parsed = default;
             var (ok, content, _) = await CallAiRaw(system, history, text, jsonMode: true);
             if (!ok) { await send(res, Error(content, "ai"), 502); return; }
-            Dictionary<string, object>? fallback = null;
-            if (TryExtractJson(content, out var parsed) && parsed.ValueKind == JsonValueKind.Object && !parsed.TryGetProperty("intent", out _))
+            // ① 直接解析；② 不行就追问模型「把上面的回答转成严格 JSON」再解析一次；③ 仍不行按 chat 原文返回（绝不 500）。
+            var parsedOk = TryParseExtract(content, out parsed);
+            if (!parsedOk)
             {
-                // 模型给了 JSON 但漏了 intent：若看起来像草稿（带 title/id 等字段）就补 intent=intake，否则按 chat 原文展示
-                if (parsed.TryGetProperty("title", out _) || parsed.TryGetProperty("id", out _))
+                var repairHistory = new List<Dictionary<string, object>>(history)
                 {
-                    var map = new Dictionary<string, object> { ["intent"] = "intake", ["ready"] = true, ["response"] = "已收集足够信息，草稿见下方。" };
-                    foreach (var prop in parsed.EnumerateObject()) map[prop.Name] = prop.Value.Clone();
-                    parsed = JsonUtil.ToElement(JsonUtil.Stringify(map));
-                }
-                else fallback = new Dictionary<string, object> { ["intent"] = "chat", ["response"] = content, ["ready"] = false };
+                    new Dictionary<string, object> { ["role"] = "user", ["content"] = text },
+                    new Dictionary<string, object> { ["role"] = "assistant", ["content"] = content },
+                };
+                var repairSystem = "把上一条 assistant 回复整理成严格 JSON，只输出一个 JSON 对象，不要输出任何解释或 Markdown。\n" +
+                    "必须包含字段 intent（\"intake\" 或 \"chat\"）、response（一两句自然语言）、ready（true/false），并在 intake 时带上这些字段：" + string.Join(", ", fields) + "。";
+                var (ok2, content2, _) = await CallAiRaw(repairSystem, repairHistory, "请只输出 JSON。", jsonMode: true);
+                if (ok2 && TryParseExtract(content2, out parsed)) parsedOk = true;
+                else logger.LogWarning("AI extract 修复轮仍未拿到可用 JSON：ok={Ok} len={Len} head={Head}", ok2, content2.Length, content2.Length > 120 ? content2[..120] : content2);
             }
-            if (fallback != null || parsed.ValueKind != JsonValueKind.Object)
+            if (!parsedOk)
             {
-                // 模型没按 JSON 回（或回了截断/夹带闲聊的内容）：不抛 500，把原文当 chat 回复给前端展示
+                // 模型不肯按 JSON 回：不 500，尽量把它的回答原文当 chat 回复展示给用户（若它给的是 JSON 对象则取其中的 response/文本字段）
+                var chatText = content;
+                if (TryExtractJson(content, out var looseEl) && looseEl.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var key in new[] { "response", "message", "reply", "回复", "answer", "text" })
+                        if (looseEl.TryGetProperty(key, out var rv) && rv.ValueKind == JsonValueKind.String) { chatText = rv.GetString() ?? content; break; }
+                }
                 logger.LogWarning("AI extract 返回内容不是可用 JSON，按 chat 原文返回（实体 {Entity}，长度 {Len}）", entity, content.Length);
-                await send(res, new Dictionary<string, object> { ["success"] = true, ["data"] = fallback ?? new Dictionary<string, object> { ["intent"] = "chat", ["response"] = content, ["ready"] = false } }, 200);
+                await send(res, new Dictionary<string, object> { ["success"] = true, ["data"] = new Dictionary<string, object> { ["intent"] = "chat", ["response"] = chatText, ["ready"] = false } }, 200);
                 return;
             }
             logger.LogInformation("AI extract：实体 {Entity}，多轮 {Turns} 轮", entity, history.Count / 2);

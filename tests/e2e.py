@@ -164,13 +164,20 @@ check("init-constraints 路由 200", ic.get("success") is True and ic["data"].ge
 # AI extract 走本地 mock OpenAI 兼容服务：正常 JSON / 非 JSON 兜底都不能 500
 import threading, http.server as _hs
 _mock_mode = {"mode": "json"}
+_last_req = [""]
 class _MockAi(_hs.BaseHTTPRequestHandler):
     def do_POST(self):
-        _n = int(self.headers.get("Content-Length", "0")); self.rfile.read(_n)
+        _n = int(self.headers.get("Content-Length", "0")); _last_req[0] = self.rfile.read(_n).decode("utf-8", "replace")
         if _mock_mode["mode"] == "json":
             content = '{"intent":"intake","response":"已理解，缺优先级","ready":false,"title":"AI 草稿 Bug"}'
         elif _mock_mode["mode"] == "pseudo":
             content = '{\n    intent: "intake",\n    ready: true,\n    title: "伪 JSON 草稿"\n}'
+        elif _mock_mode["mode"] == "repairable":
+            # 第一轮：Markdown 长文（不守 JSON 指令）；修复轮（messages 里有 assistant 原文）：返回严格 JSON
+            _payload = json.loads(_last_req[0]) if _last_req else {}
+            _is_repair = any(m.get("role") == "assistant" for m in _payload.get("messages", []))
+            content = ('{"intent":"intake","ready":true,"title":"修复轮拿到的草稿"}' if _is_repair
+                       else "## 修复计划\n\n- 第一步\n- 第二步")
         elif _mock_mode["mode"] == "nointent":
             content = '{"title":"漏 intent 的草稿","severity":"high"}'
         else:
@@ -194,6 +201,9 @@ check("ai extract 伪 JSON 不 500", _px.get("success") is True, str(_px)[:120])
 _mock_mode["mode"]="nointent"
 _pn=req("POST","/api/ai/extract",{"entity":"bug","project_id":pid,"text":"再描述一个 bug"})
 check("ai extract 漏 intent 的草稿按 intake", _pn["data"].get("intent")=="intake" and _pn["data"].get("title")=="漏 intent 的草稿", str(_pn)[:160])
+_mock_mode["mode"]="repairable"
+_pr=req("POST","/api/ai/extract",{"entity":"plan","project_id":pid,"text":"给这个 bug 排计划"})
+check("ai extract 非 JSON 自动再问一轮拿到草稿", _pr["data"].get("intent")=="intake" and _pr["data"].get("title")=="修复轮拿到的草稿", str(_pr)[:160])
 _srv.shutdown(); _srv.server_close()
 req("POST","/api/ai/config",{"active":"","models":[]})
 
