@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>dev-board — 本地开发台账</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="top-bar">
+    <div class="top-bar-left">
+      <button id="collapseBtn" class="icon-btn" title="折叠侧边栏">☰</button>
+      <div class="logo"><span class="logo__mark">◆</span><span>dev-board</span></div>
+      <span class="badge-subtle">C# · NanoHttp · PicoDB</span>
+    </div>
+    <div class="top-bar-right">
+      <select id="projectSelect" class="input input-sm" title="当前项目"><option value="">全部项目</option></select>
+      <select id="themeSelect" class="input input-sm" title="主题">
+        <option value="light">暖白</option><option value="sage">森林</option><option value="ocean">海洋</option><option value="dark">暗黑</option>
+      </select>
+      <button id="tokenBtn" class="btn btn-ghost btn-sm" title="配置访问令牌">令牌</button>
+      <button id="refreshBtn" class="btn btn-ghost btn-sm" title="刷新">↻</button>
+    </div>
+  </header>
+  <div class="app-body">
+    <aside class="sidebar" id="sidebar">
+      <nav class="sidebar-nav" id="nav">
+        <a href="#/projects" data-route="projects"><span class="nav-icon">📁</span><span class="nav-label">项目</span></a>
+        <a href="#/requirements" data-route="requirements"><span class="nav-icon">📋</span><span class="nav-label">需求</span></a>
+        <a href="#/plans" data-route="plans"><span class="nav-icon">🗂️</span><span class="nav-label">计划</span></a>
+        <a href="#/bugs" data-route="bugs"><span class="nav-icon">🐞</span><span class="nav-label">Bug</span></a>
+        <a href="#/scripts" data-route="scripts"><span class="nav-icon">⚙️</span><span class="nav-label">脚本</span></a>
+        <a href="#/test-runs" data-route="test-runs"><span class="nav-icon">▶️</span><span class="nav-label">测试记录</span></a>
+        <a href="#/library" data-route="library"><span class="nav-icon">📚</span><span class="nav-label">资料</span></a>
+        <a href="#/ai-config" data-route="ai-config"><span class="nav-icon">🤖</span><span class="nav-label">AI 设置</span></a>
+      </nav>
+    </aside>
+    <main class="content" id="content"></main>
+  </div>
+</div>
+<div id="modalRoot"></div>
+<div id="toastRoot" class="toast-root"></div>
+<script src="/app.js"></script>
+</body>
+</html>

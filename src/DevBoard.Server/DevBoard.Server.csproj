@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>DevBoard.Server</RootNamespace>
+    <AssemblyName>dev-board</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../DevBoard.Core/DevBoard.Core.csproj" />
+    <PackageReference Include="NanoHttp.Server" Version="1.4.3" />
+    <PackageReference Include="NanoHttp.Mcp" Version="1.4.3" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="wwwroot/**/*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

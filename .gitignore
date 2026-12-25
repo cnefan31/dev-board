@@ -1,0 +1,17 @@
+# 构建产物
+bin/
+obj/
+artifacts/
+*.user
+*.suo
+.DS_Store
+
+# 本地数据（不进 git）
+data/
+server/data/
+*.db
+*.db-log
+.dev-board/
+
+# 临时测试目录
+tests/.tmp-test-data/

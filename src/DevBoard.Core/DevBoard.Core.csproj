@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <RootNamespace>DevBoard.Core</RootNamespace>
+    <AssemblyName>DevBoard.Core</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="PicoDB" Version="0.1.4" />
+  </ItemGroup>
+</Project>

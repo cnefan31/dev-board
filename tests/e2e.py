@@ -1,0 +1,110 @@
+import json, os, subprocess, time, urllib.request, urllib.error, shutil, sys
+BASE="http://127.0.0.1:5199"; DATA="/tmp/db-e2e"; PROJ="/tmp/db-e2e-proj"
+shutil.rmtree(DATA, ignore_errors=True); shutil.rmtree(PROJ, ignore_errors=True); os.makedirs(PROJ)
+env={**os.environ, "PORT":"5199", "HOST":"127.0.0.1", "DEVBOARD_DATA_DIR":DATA}
+srv=subprocess.Popen([os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "artifacts/aot/server/dev-board")], cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    env=env, stdout=open("/tmp/e2e-server.log","w"), stderr=subprocess.STDOUT, text=True)
+def req(method, path, body=None, expect=200):
+    data=json.dumps(body).encode() if body is not None else None
+    r=urllib.request.Request(BASE+path, data=data, method=method,
+        headers={"Content-Type":"application/json"} if data else {})
+    try:
+        with urllib.request.urlopen(r, timeout=10) as resp:
+            code=resp.status; text=resp.read().decode()
+    except urllib.error.HTTPError as e:
+        code=e.code; text=e.read().decode()
+    try: j=json.loads(text)
+    except: j={"raw":text}
+    if code!=expect: print("RESP", method, path, code, text[:400])
+    assert code==expect, f"{method} {path} -> {code} (want {expect}): {text[:400]}"
+    return j
+for i in range(40):
+    try: req("GET","/api/health"); break
+    except: time.sleep(0.25)
+checks=[]
+def check(name, cond, detail=""):
+    checks.append((name, cond, detail))
+    print(("PASS " if cond else "FAIL ")+name+(" "+detail if detail else ""))
+    if not cond: sys.exit(1)
+
+# static UI
+with urllib.request.urlopen(BASE+"/") as r: html=r.read().decode()
+check("static index.html", "dev-board" in html and "/app.js" in html)
+with urllib.request.urlopen(BASE+"/app.js") as r: js=r.read().decode()
+check("static app.js", "renderRequirements" in js)
+with urllib.request.urlopen(BASE+"/style.css") as r: css=r.read().decode()
+check("static style.css", ".card-grid" in css)
+
+# health & templates
+h=req("GET","/api/health"); check("health", h["data"]["status"]=="ok")
+t=req("GET","/api/templates/plan"); check("template plan", t["data"]["schema"]["required"]==["project_id","title"])
+
+# project
+p=req("POST","/api/projects",{"name":"E2E 项目","path":PROJ})["data"]
+pid=p["id"]
+check("create project", p["name"]=="E2E 项目" and p["planCount"]==0)
+check("constraints AGENTS.md", os.path.exists(os.path.join(PROJ,"AGENTS.md")))
+check("ledger skeleton", os.path.exists(os.path.join(PROJ,"docs","需求台账.md")))
+
+# requirement + acceptance
+a=req("POST","/api/acceptance",{"project_id":pid,"id":"A1","must":"背包满时提示","method":"自动测试"})["data"]
+check("create acceptance", a["id"]=="A1")
+r1=req("POST","/api/requirements",{"project_id":pid,"id":"REQ-001","title":"背包满时提示","acceptance_raw":"A1","status":"有效"})["data"]
+check("create requirement", r1["id"]=="REQ-001" and r1["derived_status"]=="unplanned")
+req("POST","/api/library/sync",{"project_id":pid})
+check("sync library docs", req("GET","/api/docs",{"project_id":pid})["total"]>=2, str(req("GET","/api/docs",{"project_id":pid})["total"]))
+
+# plan validation: requires requirement_ids
+bad=req("POST","/api/plans",{"project_id":pid,"title":"无需求计划"},expect=400)
+check("plan requires requirement_ids", any(e["field"]=="requirement_ids" for e in bad["errors"]))
+pl=req("POST","/api/plans",{"project_id":pid,"title":"背包提示实现","requirement_ids":["REQ-001"],"config":{"summary":"实现提示","test_cases":[{"title":"用例1"}]}})["data"]
+check("create plan with req", pl["requirement_count"]==1 and pl["test_case_count"]==1)
+req_doc=req("GET","/api/requirements/REQ-001",{"project_id":pid})["data"]
+check("requirement derived planned", req_doc["derived_status"]=="planned" and req_doc["plan_ids"]==[pl["id"]])
+
+# done gate: no passed test_run
+bad=req("PUT","/api/plans/"+pl["id"],{"project_id":pid,"status":"done"},expect=400)
+check("done gate blocks without passed run", any(e["field"]=="test_runs" for e in bad["errors"]))
+
+# script + manual verification + done gate pass
+sc=req("POST","/api/scripts",{"project_id":pid,"name":"冒烟测试","type":"unit","command":"/bin/sleep 1","description":"输出 ok"})["data"]
+check("create script", sc["name"]=="冒烟测试")
+ln=req("POST","/api/links",{"project_id":pid,"source_type":"plan","source_id":pl["id"],"script_id":sc["id"]})["data"]
+check("create link", ln["script_name"]=="冒烟测试")
+run=req("POST","/api/test-runs/run/"+sc["id"],{"project_id":pid,"plan_id":pl["id"]})["data"]
+check("run script accepted", run["status"] in ("running","passed"))
+m=req("POST","/api/test-runs/run/"+sc["id"],{"project_id":pid})["data"]
+check("script mutex skipped", m["status"]=="skipped", m["status"])
+for _ in range(30):
+    rr=req("GET","/api/test-runs/"+run["id"],{"project_id":pid})["data"]
+    if rr["status"] not in ("running","queued"): break
+    time.sleep(0.2)
+check("script run passed", rr["status"]=="passed", rr["status"]); print("RUN plan_id:", rr["plan_id"])
+req("PUT","/api/plans/"+pl["id"],{"project_id":pid,"status":"done"})
+check("plan done after pass", req("GET","/api/plans/"+pl["id"],{"project_id":pid})["data"]["status"]=="done")
+req_doc=req("GET","/api/requirements/REQ-001",{"project_id":pid})["data"]
+check("requirement derived implemented", req_doc["derived_status"]=="implemented")
+
+# bug + manual verification
+b=req("POST","/api/bugs",{"project_id":pid,"title":"BOSS 不掉血","severity":"critical","type":"战斗","description":"进图 A 后 BOSS 血量不减"})["data"]
+check("create bug", b["status"]=="open")
+bad=req("POST","/api/bugs",{"project_id":pid,"title":"转需求无计划","status":"transferred"},expect=400)
+check("transferred requires plan_id", any(e["field"]=="plan_id" for e in bad["errors"]))
+v=req("POST","/api/bugs/"+b["id"]+"/verify",{"project_id":pid,"result":"passed","note":"已复测"})["data"]
+check("bug manual verify", v["bug"]["status"]=="closed" and v["run"]["kind"]=="manual")
+
+# doc write-back
+d=req("POST","/api/docs",{"project_id":pid,"title":"补充规范","category":"规范","path":"docs/auto-test/补充规范.md","content":"# 补充规范\n\n内容"})["data"]
+check("create doc", os.path.exists(os.path.join(PROJ,d["path"])))
+
+# approval queue
+ap=req("POST","/api/approvals",{"project_id":pid,"entity":"script","action":"update","target_id":sc["id"],"payload":{"description":"新说明"},"reason":"测试"})["data"]
+check("create approval", ap["status"]=="pending")
+dec=req("POST","/api/approvals/"+ap["id"]+"/decide",{"project_id":pid,"approved":True})["data"]
+check("approve applied", dec["status"]=="approved" and req("GET","/api/scripts/"+sc["id"],{"project_id":pid})["data"]["description"]=="新说明")
+
+# token auth check (separate server would be needed; skip)
+srv.terminate()
+try: srv.wait(timeout=5)
+except: srv.kill()
+print("\nALL", len(checks), "CHECKS PASSED")

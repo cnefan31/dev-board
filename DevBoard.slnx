@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/DevBoard.Core/DevBoard.Core.csproj" />
+  <Project Path="src/DevBoard.Server/DevBoard.Server.csproj" />
+</Solution>
