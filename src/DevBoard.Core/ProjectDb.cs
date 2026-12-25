@@ -31,7 +31,7 @@ public sealed class ProjectDb : IDisposable
     {
         Project = project ?? new ProjectEntity { Id = "registry", Name = "registry", Path = path };
         Path = System.IO.Path.GetFullPath(path);
-        DataDir = project == null ? Path : System.IO.Path.Combine(Path, ".dev-board");
+        DataDir = project == null ? Path : System.IO.Path.Combine(Path, Workspace.ProjectDataDirName);
         UploadsDir = System.IO.Path.Combine(DataDir, "uploads");
         LogsDir = System.IO.Path.Combine(DataDir, "logs");
         Directory.CreateDirectory(UploadsDir);
@@ -57,6 +57,9 @@ public sealed class ProjectDb : IDisposable
 /// <summary>管理注册库与各项目独立库（每项目一个 .dev-board/dev-board.db）。</summary>
 public sealed class Workspace : IDisposable
 {
+    /// <summary>每项目数据目录名（来自 appsettings.json 的 Data:ProjectDataDir，默认 .dev-board）。</summary>
+    public static string ProjectDataDirName = ".dev-board";
+
     private readonly object _gate = new();
     private readonly Dictionary<string, ProjectDb> _projectDbs = new(StringComparer.Ordinal);
     public ProjectDb Registry { get; }

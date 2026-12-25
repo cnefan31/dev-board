@@ -18,6 +18,7 @@ public sealed partial class Manager
         d["script_snapshot"] = JsonUtil.ParseObject(r.ScriptSnapshot);
         d["env_fingerprint"] = JsonUtil.ParseObject(r.EnvFingerprint);
         d["params_json"] = JsonUtil.ParseObject(r.ParamsJson);
+        if (!string.IsNullOrEmpty(r.Summary) && JsonUtil.ParseObject(r.Summary).GetValueOrDefault("one_liner") is { } ol) d["one_liner"] = ol;
         return d;
     }
 
@@ -131,6 +132,10 @@ public sealed partial class Manager
     }
 
     // ─── 脚本执行（门禁互斥 + 调试排队 + 无 shell 注入） ───
+    /// <summary>单条执行输出保留上限（KB，来自 appsettings.json 的 Security:ScriptOutputMaxKb，默认 200）。</summary>
+    public static int OutputMaxKb = 200;
+    /// <summary>同一项目允许同时执行的脚本数（appsettings.json 的 Execution:Concurrency，默认 1 = 串行）。</summary>
+    public static int RunConcurrency = 1;
     private static readonly object RunLock = new();
     private static readonly Dictionary<string, int> ActiveRuns = new();
     private static readonly Dictionary<string, HashSet<string>> ActiveScripts = new();
@@ -276,56 +281,36 @@ public sealed partial class Manager
                 ?? entry.Links.Find(QAnd(Query.Eq("ScriptId", scriptId), Query.Eq("SourceType", "plan"))).FirstOrDefault()?.SourceId;
         }
 
+        // 门禁互斥（对齐上游 run_gate_smoke）：
+        //   ① 同一脚本已有 running/queued → 默认直接 skipped（不起进程），排队等待需显式传 mode=wait
+        //   ② 同项目其它脚本在跑 → 一律进 FIFO 队列并返回 queued + queue_position
         var mode = JsonUtil.GetStr(options, "mode") == "wait" ? "wait" : "skip";
+        List<TestRunEntity> sameScript;
         lock (RunLock)
         {
-            if (ActiveScripts.GetValueOrDefault(project.Id)?.Contains(scriptId) == true)
-                return Result<Dictionary<string, object>>.OkResult(new Dictionary<string, object>
-                {
-                    ["id"] = "", ["status"] = "skipped", ["kind"] = "script", ["script_id"] = scriptId,
-                    ["output"] = "[门禁互斥] 同一脚本已有运行/排队中的执行，按门禁互斥约束本次跳过",
-                    ["started_at"] = JsonUtil.Now(), ["finished_at"] = JsonUtil.Now(),
-                });
-        }
-        var pre = entry.TestRuns.Find().Where(r => r.ScriptId == scriptId && r.Status is "running" or "queued").ToList();
-        if (pre.Count > 0) return Result<Dictionary<string, object>>.OkResult(new Dictionary<string, object>
-        {
-            ["id"] = "", ["status"] = "skipped", ["kind"] = "script", ["script_id"] = scriptId,
-            ["output"] = $"[门禁互斥] 同一脚本已有{(pre[0].Status == "queued" ? "排队" : "运行")}中的执行（{pre[0].Id}），按门禁互斥约束本次跳过",
-            ["started_at"] = JsonUtil.Now(), ["finished_at"] = JsonUtil.Now(),
-        });
-        lock (RunLock)
-        {
-            var busy = entry.TestRuns.Find().Where(r => r.ScriptId == scriptId && r.Status is "running" or "queued").ToList();
-            if (busy.Count == 0 && ActiveRuns.GetValueOrDefault(project.Id) > 0)
-                busy = entry.TestRuns.Find().Where(r => r.Status is "running" or "queued").ToList();
-            if (busy.Count > 0)
+            sameScript = entry.TestRuns.Find().Where(r => r.ScriptId == scriptId && r.Status is "running" or "queued").ToList();
+            if (sameScript.Count == 0 && ActiveScripts.GetValueOrDefault(project.Id)?.Contains(scriptId) == true)
             {
-                if (mode != "wait")
-                {
-                    var b = busy[0];
-                    var skipped = new TestRunEntity
-                    {
-                        Id = JsonUtil.GenId("run"), ProjectId = entry.Project.Id, ScriptId = scriptId, BugId = bugId, PlanId = planId,
-                        Kind = "script", Status = "skipped",
-                        Output = $"[门禁互斥] 同一脚本已有{(b.Status == "queued" ? "排队" : "运行")}中的执行（{b.Id}），按门禁互斥约束本次跳过；如需排队等待请传 mode=\"wait\"",
-                        StartedAt = JsonUtil.Now(), FinishedAt = JsonUtil.Now(),
-                        ScriptSnapshot = JsonUtil.Stringify(new Dictionary<string, object> { ["id"] = script.Id, ["name"] = script.Name, ["command"] = script.Command, ["params"] = parameters, ["timeout"] = script.Timeout }),
-                    };
-                    entry.TestRuns.Insert(skipped);
-                    Log.LogWarning("门禁互斥：脚本 {ScriptId} 已有执行 {BusyId}，本次跳过 {SkippedId}", scriptId, b.Id, skipped.Id);
-                    return Result<Dictionary<string, object>>.OkResult(SerializeRun(skipped));
-                }
-                // mode == wait: 同一脚本已在跑/排队时按门禁互斥直接跳过，不再重复入队
-                var waitBusy = busy[0];
-                return Result<Dictionary<string, object>>.OkResult(new Dictionary<string, object>
-                {
-                    ["id"] = "", ["status"] = "skipped", ["kind"] = "script",
-                    ["script_id"] = scriptId, ["bug_id"] = bugId, ["plan_id"] = planId,
-                    ["output"] = $"[门禁互斥] 同一脚本已有{(waitBusy.Status == "queued" ? "排队" : "运行")}中的执行（{waitBusy.Id}），按门禁互斥约束本次跳过",
-                    ["started_at"] = JsonUtil.Now(), ["finished_at"] = JsonUtil.Now(),
-                });
+                // 刚提交、异步线程尚未落库的同一脚本：按内存登记表补判
+                sameScript = new List<TestRunEntity> { new() { Id = "(pending)", Status = "running" } };
             }
+        }
+        if (sameScript.Count > 0 && mode != "wait")
+        {
+            var b = sameScript[0];
+            var skipped = new TestRunEntity
+            {
+                Id = JsonUtil.GenId("run"), ProjectId = entry.Project.Id, ScriptId = scriptId, BugId = bugId, PlanId = planId,
+                Kind = "script", Status = "skipped",
+                Output = $"[门禁互斥] 同一脚本已有{(b.Status == "queued" ? "排队" : "运行")}中的执行（{b.Id}），按门禁互斥约束本次已跳过（skipped）；如需排队等待请传 mode=\"wait\"",
+                StartedAt = JsonUtil.Now(), FinishedAt = JsonUtil.Now(),
+                ClientRequestId = JsonUtil.GetStr(options, "idempotency_key"),
+                Summary = "",
+                ScriptSnapshot = JsonUtil.Stringify(new Dictionary<string, object> { ["id"] = script.Id, ["name"] = script.Name, ["command"] = script.Command, ["params"] = parameters, ["timeout"] = script.Timeout }),
+            };
+            entry.TestRuns.Insert(skipped);
+            Log.LogWarning("门禁互斥：脚本 {ScriptId} 已有执行 {BusyId}，本次跳过 {SkippedId}", scriptId, b.Id, skipped.Id);
+            return Result<Dictionary<string, object>>.OkResult(SerializeRun(skipped));
         }
         var rp = JsonUtil.ParseObject(script.RetryPolicy);
         var maxAttempts = Math.Clamp(JsonUtil.GetInt(JsonUtil.ToElement(JsonUtil.Stringify(rp)), "max_attempts", 1), 1, 5);
@@ -345,13 +330,18 @@ public sealed partial class Manager
         int queuePosition;
         lock (RunLock)
         {
-            var busyCount = entry.TestRuns.Find().Count(r => r.Status is "running" or "queued");
-            queuedNow = busyCount > 0 || ActiveRuns.GetValueOrDefault(project.Id) > 0;
-            if (queuedNow) run.Status = "queued";
+            var active = Math.Max(ActiveRuns.GetValueOrDefault(project.Id), entry.TestRuns.Find().Count(r => r.Status == "running"));
+            var queuedCount = entry.TestRuns.Find().Count(r => r.Status == "queued");
+            queuedNow = active >= RunConcurrency;
+            if (queuedNow)
+            {
+                run.Status = "queued";
+                run.Output = cmdHeader + "\n[调试排队] 同项目其它脚本正在运行，本次进入 FIFO 队列等待…\n";
+            }
             entry.TestRuns.Insert(run);
             if (!ActiveScripts.TryGetValue(project.Id, out var set)) ActiveScripts[project.Id] = set = new HashSet<string>();
             set.Add(scriptId);
-            queuePosition = busyCount + 1;
+            queuePosition = active + queuedCount + 1;
         }
         var result = SerializeRun(entry.TestRuns.FindById(run.Id)!);
         if (queuedNow) Log.LogInformation("脚本 {ScriptId} 进入排队：{RunId}（第 {Pos} 位）", scriptId, run.Id, queuePosition);
@@ -362,26 +352,49 @@ public sealed partial class Manager
             lock (RunLock)
             {
                 if (!Queues.TryGetValue(project.Id, out var q)) Queues[project.Id] = q = new Queue<Action>();
-                q.Enqueue(() => ExecuteJob(entry, script, run.Id, tokens, paramArgs, cmdHeader, gate == "confirm" ? JsonUtil.GetStr(options, "confirm_note") ?? "" : ""));
+                q.Enqueue(() =>
+                {
+                    var queuedRun = entry.TestRuns.FindById(run.Id);
+                    if (queuedRun != null) { queuedRun.Output = (queuedRun.Output ?? "") + "[调试排队] 已轮到执行\n"; entry.TestRuns.Update(queuedRun); }
+                    ExecuteJob(entry, script, run.Id, tokens, paramArgs, cmdHeader, gate == "confirm" ? JsonUtil.GetStr(options, "confirm_note") ?? "" : "");
+                });
             }
             DrainQueue(project.Id);
         }
         else
         {
-            lock (RunLock) { ActiveRuns[project.Id] = 1; }
-            ExecuteJob(entry, script, run.Id, tokens, paramArgs, cmdHeader, gate == "confirm" ? JsonUtil.GetStr(options, "confirm_note") ?? "" : "");
+            lock (RunLock) { ActiveRuns[project.Id] = ActiveRuns.GetValueOrDefault(project.Id) + 1; }
+            // 异步执行，HTTP 立即返回 running；结束后释放占用并拉起队列里的下一个
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { ExecuteJob(entry, script, run.Id, tokens, paramArgs, cmdHeader, gate == "confirm" ? JsonUtil.GetStr(options, "confirm_note") ?? "" : ""); }
+                finally
+                {
+                    lock (RunLock)
+                    {
+                        var left = ActiveRuns.GetValueOrDefault(project.Id) - 1;
+                        if (left <= 0) ActiveRuns.Remove(project.Id); else ActiveRuns[project.Id] = left;
+                        ActiveScripts.Remove(project.Id);
+                    }
+                    DrainQueue(project.Id);
+                }
+            });
         }
         return Result<Dictionary<string, object>>.OkResult(result);
     }
 
     private void DrainQueue(string projectId)
     {
-        lock (RunLock)
+        while (true)
         {
-            if (ActiveRuns.GetValueOrDefault(projectId) > 0) return;
-            if (!Queues.TryGetValue(projectId, out var q) || q.Count == 0) return;
-            var job = q.Dequeue();
-            ActiveRuns[projectId] = 1;
+            Action job;
+            lock (RunLock)
+            {
+                if (ActiveRuns.GetValueOrDefault(projectId) >= RunConcurrency) return;
+                if (!Queues.TryGetValue(projectId, out var q) || q.Count == 0) return;
+                job = q.Dequeue();
+                ActiveRuns[projectId] = ActiveRuns.GetValueOrDefault(projectId) + 1;
+            }
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try { job(); }
@@ -389,7 +402,8 @@ public sealed partial class Manager
                 {
                     lock (RunLock)
                     {
-                        ActiveRuns.Remove(projectId);
+                        var left = ActiveRuns.GetValueOrDefault(projectId) - 1;
+                        if (left <= 0) ActiveRuns.Remove(projectId); else ActiveRuns[projectId] = left;
                         ActiveScripts.Remove(projectId);
                     }
                     DrainQueue(projectId);
@@ -400,10 +414,66 @@ public sealed partial class Manager
 
     private void ExecuteJob(ProjectDb entry, ScriptEntity script, string runId, List<string> tokens, List<string> paramArgs, string cmdHeader, string confirmNote)
     {
-        var run = entry.TestRuns.FindById(runId);
-        if (run == null) return;
-        run.Status = "running"; entry.TestRuns.Update(run);
-        var start = DateTime.UtcNow;
+        var logFile = RunLogPath(entry, runId);
+        try { File.WriteAllText(logFile, "", new UTF8Encoding(false)); } catch { }
+        var firstAttempt = true;
+        while (true)
+        {
+            var run = entry.TestRuns.FindById(runId);
+            if (run == null) return;
+            run.Status = "running"; entry.TestRuns.Update(run);
+            var start = DateTime.UtcNow;
+            var prefix = run.Output ?? "";
+            if (firstAttempt) { AppendRunLog(logFile, prefix); firstAttempt = false; }
+            var (exitCode, attemptOutput) = RunProcessOnce(entry, script, tokens, paramArgs, logFile);
+            var text = prefix + attemptOutput;
+            var maxKb = Math.Max(16, OutputMaxKb);
+            if (text.Length > maxKb * 1024) text = text[..(maxKb * 1024)] + $"\n[输出已截断：超过 {maxKb}KB]";
+            var attempt = run.Attempt;
+            // 重试策略：failed 且退出码在白名单内且未达上限 → retrying 持锁等待重试
+            var rp = JsonUtil.ParseObject(script.RetryPolicy);
+            var maxAttempts = Math.Clamp(JsonUtil.GetInt(JsonUtil.ToElement(JsonUtil.Stringify(rp)), "max_attempts", 1), 1, 5);
+            var retryOn = new List<int>();
+            var rpEl = JsonUtil.Parse(script.RetryPolicy);
+            if (rpEl.ValueKind == JsonValueKind.Object && rpEl.TryGetProperty("retry_on", out var roEl) && roEl.ValueKind == JsonValueKind.Array)
+                foreach (var x in roEl.EnumerateArray()) if (x.TryGetInt32(out var n)) retryOn.Add(n);
+            if (exitCode != 0 && retryOn.Contains(exitCode) && attempt < maxAttempts)
+            {
+                var backoff = Math.Clamp(JsonUtil.GetInt(JsonUtil.ToElement(JsonUtil.Stringify(rp)), "backoff_ms", 0), 0, 600000);
+                run.Status = "retrying"; run.Attempt = attempt + 1; run.MaxAttempts = maxAttempts; run.ExitCode = exitCode; run.Output = text;
+                entry.TestRuns.Update(run);
+                Log.LogWarning("脚本 {ScriptId} 第 {Attempt} 次失败（exit {Exit}），{Backoff}ms 后重试", script.Id, attempt, exitCode, backoff);
+                AppendRunLog(logFile, $"\n[第 {attempt + 1}/{maxAttempts} 次尝试]\n");
+                Thread.Sleep(backoff);
+                continue;
+            }
+            run = entry.TestRuns.FindById(runId)!;
+            run.Status = exitCode == 0 ? "passed" : "failed";
+            run.ExitCode = exitCode;
+            run.Output = text;
+            run.DurationMs = (int)(DateTime.UtcNow - start).TotalMilliseconds;
+            run.FinishedAt = JsonUtil.Now();
+            run.LogPath = logFile;
+            run.MaxAttempts = maxAttempts;
+            run.Summary = JsonUtil.Stringify(BuildSummary(entry, run));
+            entry.TestRuns.Update(run);
+            Log.LogInformation("脚本 {ScriptId} 执行结束：{RunId} 状态={Status} 退出码={ExitCode} 耗时 {Duration}ms", script.ScriptNameForLog(script.Id), run.Id, run.Status, exitCode, run.DurationMs);
+            if (!string.IsNullOrEmpty(run.BugId))
+            {
+                var bug = entry.Bugs.FindById(run.BugId);
+                if (bug != null && bug.Status == "open")
+                {
+                    bug.Status = "in_progress"; bug.UpdatedAt = JsonUtil.Now(); entry.Bugs.Update(bug);
+                }
+            }
+            SendRunNotify(entry, script, run);
+            CleanupOldLogs(entry.LogsDir);
+            return;
+        }
+    }
+
+    private (int ExitCode, string Output) RunProcessOnce(ProjectDb entry, ScriptEntity script, List<string> tokens, List<string> paramArgs, string logFile)
+    {
         string fileName;
         var args = new List<string>();
         var isCmd = tokens[0].EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || tokens[0].EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
@@ -430,47 +500,36 @@ public sealed partial class Manager
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         int exitCode = -1;
-        var output = new StringBuilder(run.Output);
+        var output = new StringBuilder();
+        var logGate = new object();
         try
         {
             using var proc = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("无法启动进程");
-            var stdout = proc.StandardOutput.ReadToEndAsync();
-            var stderr = proc.StandardError.ReadToEndAsync();
+            proc.OutputDataReceived += (_, e) => { if (e.Data != null) { lock (logGate) { output.AppendLine(e.Data); AppendRunLog(logFile, e.Data + "\n"); } } };
+            proc.ErrorDataReceived += (_, e) => { if (e.Data != null) { lock (logGate) { output.AppendLine(e.Data); AppendRunLog(logFile, e.Data + "\n"); } } };
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
             if (!proc.WaitForExit(Math.Max(1, script.Timeout) * 1000))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
                 output.AppendLine($"\n[超时] 脚本执行超过 {script.Timeout} 秒，已终止进程树。");
+                AppendRunLog(logFile, $"[超时] 脚本执行超过 {script.Timeout} 秒，已终止进程树。\n");
                 exitCode = -2;
             }
-            else exitCode = proc.ExitCode;
-            output.Append(stdout.GetAwaiter().GetResult());
-            var errText = stderr.GetAwaiter().GetResult();
-            if (!string.IsNullOrEmpty(errText)) output.AppendLine(errText);
+            else
+            {
+                proc.WaitForExit(); // 确保异步输出事件全部送达
+                exitCode = proc.ExitCode;
+            }
         }
         catch (Exception ex)
         {
             output.AppendLine($"[执行失败] {ex.Message}");
+            AppendRunLog(logFile, $"[执行失败] {ex.Message}\n");
             exitCode = -1;
         }
         var text = output.ToString();
-        if (text.Length > 200 * 1024) text = text[..(200 * 1024)] + "\n[输出已截断：超过 200KB]";
-        run = entry.TestRuns.FindById(runId)!;
-        run.Status = exitCode == 0 ? "passed" : "failed";
-        run.ExitCode = exitCode;
-        run.Output = text;
-        run.DurationMs = (int)(DateTime.UtcNow - start).TotalMilliseconds;
-        run.FinishedAt = JsonUtil.Now();
-        entry.TestRuns.Update(run);
-        Log.LogInformation("脚本 {ScriptId} 执行结束：{RunId} 状态={Status} 退出码={ExitCode} 耗时 {Duration}ms", script.ScriptNameForLog(script.Id), run.Id, run.Status, exitCode, run.DurationMs);
-        if (!string.IsNullOrEmpty(run.BugId))
-        {
-            var bug = entry.Bugs.FindById(run.BugId);
-            if (bug != null && bug.Status == "open")
-            {
-                bug.Status = "in_progress"; bug.UpdatedAt = JsonUtil.Now(); entry.Bugs.Update(bug);
-            }
-        }
-        CleanupOldLogs(entry.LogsDir);
+        return (exitCode, text);
     }
 
     private static void CleanupOldLogs(string logsDir)
@@ -510,18 +569,60 @@ public sealed partial class Manager
         if (err != null) return err.ToResponse();
         var run = entry!.TestRuns.FindById(runId)!;
         var baseMode = QueryHelper.Str(q, "base") ?? "prev";
-        var candidates = entry.TestRuns.Find().Where(r => r.Id != runId && r.ScriptId == run.ScriptId).OrderByDescending(r => r.StartedAt).ToList();
-        var baseline = baseMode == "last_success" ? candidates.FirstOrDefault(r => r.Status == "passed") : candidates.FirstOrDefault();
+        TestRunEntity? baseline;
+        if (baseMode == "last_success")
+            baseline = entry.TestRuns.Find().Where(r => r.Id != runId && r.ScriptId == run.ScriptId && r.Status == "passed").OrderByDescending(r => r.StartedAt).FirstOrDefault();
+        else if (baseMode == "prev")
+            baseline = entry.TestRuns.Find().Where(r => r.Id != runId && r.ScriptId == run.ScriptId).OrderByDescending(r => r.StartedAt).FirstOrDefault();
+        else
+        {
+            baseline = entry.TestRuns.FindById(baseMode);
+            if (baseline == null) return Result<object>.Fail("base", "找不到对比基线").ToResponse();
+        }
+        if (baseline == null) return Result<object>.Fail("base", "找不到对比基线").ToResponse();
+        var (baseEnv, targetEnv) = (JsonUtil.ParseObject(baseline.EnvFingerprint), JsonUtil.ParseObject(run.EnvFingerprint));
+        var envDiff = new Dictionary<string, object>();
+        foreach (var k in baseEnv.Keys.Union(targetEnv.Keys))
+        {
+            var b = JsonUtil.Stringify(baseEnv.GetValueOrDefault(k));
+            var t = JsonUtil.Stringify(targetEnv.GetValueOrDefault(k));
+            if (b != t) envDiff[k] = new object[] { b, t };
+        }
         return new Dictionary<string, object>
         {
             ["success"] = true,
             ["data"] = new Dictionary<string, object>
             {
-                ["current"] = SerializeRun(run),
-                ["base"] = baseline != null ? SerializeRun(baseline) : null,
-                ["status_changed"] = baseline != null && baseline.Status != run.Status,
-                ["duration_delta_ms"] = baseline?.DurationMs != null && run.DurationMs != null ? run.DurationMs - baseline.DurationMs : null,
+                ["base"] = new Dictionary<string, object> { ["id"] = baseline.Id, ["status"] = baseline.Status, ["duration_ms"] = baseline.DurationMs ?? 0, ["env"] = baseEnv },
+                ["target"] = new Dictionary<string, object> { ["id"] = run.Id, ["status"] = run.Status, ["duration_ms"] = run.DurationMs ?? 0, ["env"] = targetEnv },
+                ["duration_delta_ms"] = (run.DurationMs ?? 0) - (baseline.DurationMs ?? 0),
+                ["exit_changed"] = baseline.ExitCode != run.ExitCode,
+                ["status_changed"] = baseline.Status != run.Status,
+                ["env_diff"] = envDiff,
+                ["output_diff"] = DiffLines(baseline.Output ?? "", run.Output ?? ""),
             },
+        };
+    }
+
+    private static readonly Regex AnsiRe = new(@"\x1B\[[0-9;]*[A-Za-z]", RegexOptions.Compiled);
+
+    private static Dictionary<string, object> DiffLines(string baseText, string targetText)
+    {
+        var b = AnsiRe.Replace(baseText, "").Split('\n');
+        var t = AnsiRe.Replace(targetText, "").Split('\n');
+        int first = -1;
+        var len = Math.Min(b.Length, t.Length);
+        for (int i = 0; i < len; i++) if (b[i] != t[i]) { first = i; break; }
+        if (first == -1 && b.Length != t.Length) first = len;
+        var bSet = b.ToHashSet();
+        var tSet = t.ToHashSet();
+        return new Dictionary<string, object>
+        {
+            ["added"] = t.Where(l => !bSet.Contains(l)).Take(50).ToArray(),
+            ["removed"] = b.Where(l => !tSet.Contains(l)).Take(50).ToArray(),
+            ["first_divergence"] = first >= 0
+                ? new Dictionary<string, object> { ["line"] = first + 1, ["base"] = first < b.Length ? b[first] : "", ["target"] = first < t.Length ? t[first] : "" }
+                : null!,
         };
     }
 

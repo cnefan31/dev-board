@@ -48,7 +48,10 @@
     const root = $('#modalRoot');
     root.innerHTML = `<div class="modal-mask"><div class="modal"><div class="modal-head"><span>${esc(title)}</span><button class="btn btn-ghost btn-sm" data-close>✕</button></div><div class="modal-body">${bodyHtml}</div>${footHtml ? `<div class="modal-foot">${footHtml}</div>` : ''}</div></div>`;
     root.querySelectorAll('[data-close]').forEach(b => b.onclick = closeModal);
-    root.querySelector('.modal-mask').onclick = (e) => { if (e.target.classList.contains('modal-mask')) closeModal(); };
+    const mask = root.querySelector('.modal-mask');
+    let downOnMask = false;
+    mask.onmousedown = (e) => { downOnMask = e.target === mask; };
+    mask.onclick = (e) => { if (downOnMask && e.target === mask) closeModal(); downOnMask = false; };
     return root.querySelector('.modal');
   }
   function closeModal() { $('#modalRoot').innerHTML = ''; }
@@ -87,7 +90,7 @@
   const BUG_STATUS = { open:{label:'待处理',cls:'red'}, in_progress:{label:'处理中',cls:'amber'}, fixed:{label:'已修复',cls:'blue'}, verified:{label:'已验证',cls:'blue'}, closed:{label:'已关闭',cls:'green'}, transferred:{label:'转需求',cls:'blue'}, wont_fix:{label:'不修',cls:''}, duplicate:{label:'重复',cls:''} };
   const SEVERITY = { critical:{label:'致命',cls:'red'}, high:{label:'高',cls:'amber'}, normal:{label:'普通',cls:'blue'}, low:{label:'低',cls:''} };
   const DERIVED = { unplanned:{label:'未承接',cls:'red'}, planned:{label:'已排期',cls:'blue'}, in_progress:{label:'进行中',cls:'amber'}, partial:{label:'部分完成',cls:'amber'}, pending_test:{label:'待测试',cls:'amber'}, test_failed:{label:'测试未通过',cls:'red'}, implemented:{label:'已实现',cls:'green'}, archived:{label:'已归档',cls:''} };
-  const RUN_STATUS = { running:{label:'运行中',cls:'amber'}, queued:{label:'排队中',cls:'blue'}, passed:{label:'通过',cls:'green'}, failed:{label:'失败',cls:'red'}, skipped:{label:'已跳过',cls:''}, error:{label:'错误',cls:'red'} };
+  const RUN_STATUS = { running:{label:'运行中',cls:'amber'}, queued:{label:'排队中',cls:'blue'}, retrying:{label:'重试中',cls:'amber'}, passed:{label:'通过',cls:'green'}, failed:{label:'失败',cls:'red'}, skipped:{label:'已跳过',cls:''}, error:{label:'错误',cls:'red'} };
   const GAP_LABELS = { no_plan:'无承接计划', no_test_case:'缺测试用例', no_test_record:'无测试记录', no_pass:'测试未通过', no_acceptance:'无验收编号', done_without_pass:'完成但未通过', no_requirement:'未关联需求', last_run_failed:'完成但最新测试未通过' };
   const PRIORITY = ['', 'P0','P1','P2','P3'];
   const SCRIPT_TYPES = ['unit','e2e','human-sim','audit','other'];
@@ -190,7 +193,7 @@
     const stats = Object.entries(DERIVED).map(([k,v]) => `<div class="stat ${f.derived === k ? 'active' : ''}" data-derived="${k}"><div class="stat-num">${d.derived?.[k] || 0}</div><div class="stat-label">${v.label}</div></div>`).join('');
     const gaps = Object.entries(GAP_LABELS).slice(0,6).map(([k,v]) => `<span class="tag clickable ${f.gap === k ? 'blue' : ''}" data-gap="${k}">${v} ${d.gaps?.[k] || 0}</span>`).join(' ');
     $('#content').innerHTML = `<div class="page-head"><div><h1 class="page-title">需求台账</h1><div class="page-sub">实现状态由关联计划 + 测试记录派生，不读手写状态；共 ${d.total || 0} 条，失效关联 ${d.stale_link_count || 0}</div></div>
-      <div class="toolbar"><button class="btn" id="addReq">＋ 新增需求</button><button class="btn btn-ghost" id="cleanupLinks">清理失效关联</button></div></div>
+      <div class="toolbar"><button class="btn" id="addReq">＋ 新增需求</button><button class="btn btn-ghost" id="aiReq">🤖 AI 辅助录入</button><button class="btn btn-ghost" id="cleanupLinks">清理失效关联</button></div></div>
       <div class="stat-row">${stats}</div>
       <div class="toolbar" style="margin-bottom:12px">${searchBox('requirements','模糊搜索编号/标题/依据…')}
         <select class="select input-sm" data-kind><option value="">全部类型</option>${['requirement','pending','decision','anomaly'].map(k => `<option value="${k}" ${f.kind === k ? 'selected' : ''}>${k}</option>`).join('')}</select>
@@ -214,6 +217,7 @@
     $('[data-kind]',root).onchange = e => { state.filter.requirements = { ...f, kind: e.target.value }; state.page.requirements = 1; renderRequirements(); };
     $('[data-sort]',root).onclick = () => { state.q.sort = state.q.sort === 'closure' ? '' : 'closure'; renderRequirements(); };
     $('#addReq').onclick = () => reqForm();
+    $('#aiReq').onclick = async () => { if (await ensureAiReady()) aiIntakeDialog('requirement', renderRequirements); };
     $('#cleanupLinks').onclick = () => confirmBox('清理需求台账中指向已删除计划/Bug 的编号？', async () => { const d = await api('/requirements/cleanup-links', { method:'POST', body: withPid() }); toast(`已清理 ${d.data.count} 条`,'success'); renderRequirements(); });
     $$('[data-detail]',root).forEach(b => b.onclick = () => reqDetail(b.dataset.detail));
     $$('[data-edit]',root).forEach(b => b.onclick = () => reqForm(list.find(x => x.key === b.dataset.edit)));
@@ -247,7 +251,7 @@
   async function reqDetail(key) {
     const r = await api('/requirements/' + encodeURIComponent(key) + qs(pidParam()));
     const x = r.data;
-    modal('需求详情 — ' + x.id, `<div class="detail-section"><h4>闭环状态</h4><div class="kv">
+    const reqModal = modal('需求详情 — ' + x.id, `<div class="detail-section"><h4>闭环状态</h4><div class="kv">
       <dt>派生状态</dt><dd>${statusTag(x.derived_status, DERIVED)}</dd><dt>建议动作</dt><dd>${esc(x.next_action || '—')}</dd>
       <dt>闭环缺口</dt><dd>${(x.gaps||[]).map(g => tag(GAP_LABELS[g]||g,'red')).join(' ') || '无'}</dd>
       <dt>统计</dt><dd>计划 ${x.plan_count} · 用例 ${x.test_case_total} · 测试 ${x.test_passed_total}/${x.test_run_total} · 验收 ${x.acceptance_total}</dd>
@@ -255,7 +259,8 @@
     <div class="detail-section"><h4>基本信息</h4><dl class="kv"><dt>标题</dt><dd>${esc(x.title)}</dd><dt>依据</dt><dd>${esc(x.basis)}</dd><dt>实现备注</dt><dd>${esc(x.impl_status)}</dd><dt>验收编号</dt><dd>${esc(x.acceptance_raw)}</dd><dt>关联</dt><dd>${esc(x.related)}</dd></dl></div>
     <div class="detail-section"><h4>承接计划 (${(x.plans||[]).length})</h4>${(x.plans||[]).map(p => `<div style="padding:4px 0">${tag(p.status,'blue')} ${esc(p.id)} ${esc(p.title)} · 用例 ${p.test_case_count} · 测试 ${p.test_passed_total}/${p.test_run_total}</div>`).join('') || '无'}</div>
     <div class="detail-section"><h4>关联验收 (${(x.acceptances||[]).length})</h4>${(x.acceptances||[]).map(a => `<div style="padding:4px 0">${tag(a.id)} ${esc(a.must)}</div>`).join('') || '无'}</div>
-    <div class="detail-section"><h4>测试记录 (${(x.test_runs||[]).length})</h4><div class="table-wrap"><table><thead><tr><th>状态</th><th>类型</th><th>计划</th><th>时间</th></tr></thead><tbody>${(x.test_runs||[]).map(t => `<tr><td>${statusTag(t.status,RUN_STATUS)}</td><td>${esc(t.kind)}</td><td>${esc(t.plan_title||t.plan_id)}</td><td>${esc(t.started_at)}</td></tr>`).join('') || '<tr><td colspan="4">无</td></tr>'}</tbody></table></div></div>`);
+    <div class="detail-section"><h4>测试记录 (${(x.test_runs||[]).length})</h4><div class="table-wrap"><table><thead><tr><th>状态</th><th>类型</th><th>计划</th><th>时间</th></tr></thead><tbody>${(x.test_runs||[]).map(t => `<tr><td>${statusTag(t.status,RUN_STATUS)}</td><td>${esc(t.kind)}</td><td>${esc(t.plan_title||t.plan_id)}</td><td>${esc(t.started_at)}</td></tr>`).join('') || '<tr><td colspan="4">无</td></tr>'}</tbody></table></div></div>`, `<button class="btn btn-ghost" data-close>关闭</button><button class="btn btn-ghost" id="reqAiOpinion">🤖 AI 意见</button>`);
+    $('#reqAiOpinion', reqModal).onclick = () => aiOpinionDialog('requirement', x.key, x.project_id);
   }
 
   // ─── 计划 ───
@@ -267,7 +272,7 @@
     const list = r.data || [];
     const tabs = [['','全部',total], ...Object.entries(PLAN_STATUS).map(([k,v]) => [k,v.label,c[k]||0])];
     $('#content').innerHTML = `<div class="page-head"><div><h1 class="page-title">计划</h1><div class="page-sub">新计划必须关联需求；完成需测试用例 + 至少 1 条通过的测试记录。</div></div>
-      <div class="toolbar"><button class="btn" id="addPlan">＋ 新建计划</button></div></div>
+      <div class="toolbar"><button class="btn" id="addPlan">＋ 新建计划</button><button class="btn btn-ghost" id="aiPlan">🤖 AI 辅助录入</button></div></div>
       <div class="tabs">${tabs.map(([k,l,n]) => `<button class="tab ${(f.status||'') === k ? 'active' : ''}" data-status="${k}">${l} (${n})</button>`).join('')}</div>
       <div class="toolbar" style="margin-bottom:12px">${searchBox('plans','搜索编号/标题/分类/配置…')}
         <select class="select input-sm" data-category><option value="">全部分类</option>${(cats.data||[]).map(x => `<option value="${esc(x)}" ${f.category === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
@@ -292,6 +297,7 @@
     $('[data-priority]',root).onchange = e => { state.filter.plans = { ...f, priority: e.target.value }; state.page.plans = 1; renderPlans(); };
     $('[data-gap]',root).onchange = e => { state.filter.plans = { ...f, gap: e.target.value }; state.page.plans = 1; renderPlans(); };
     $('#addPlan').onclick = () => planForm();
+    $('#aiPlan').onclick = async () => { if (await ensureAiReady()) aiIntakeDialog('plan', renderPlans); };
     $$('[data-detail]',root).forEach(b => b.onclick = () => planDetail(b.dataset.detail));
     $$('[data-edit]',root).forEach(b => b.onclick = () => planForm(list.find(x => x.id === b.dataset.detail)));
     $$('[data-done]',root).forEach(b => b.onclick = () => confirmBox('标记计划完成？需满足需求 + 测试用例 + 通过测试记录门槛。', async () => { try { await api('/plans/' + encodeURIComponent(b.dataset.done), { method:'PUT', body: withPid({ status:'done' }) }); toast('计划已完成','success'); renderPlans(); } catch(e) { toast(e.message,'error'); } }));
@@ -352,7 +358,7 @@
     const c = counts.data?.counts || {}, total = counts.data?.total || 0, list = r.data || [];
     const tabs = [['','全部',total], ...Object.entries(BUG_STATUS).map(([k,v]) => [k,v.label,c[k]||0])];
     $('#content').innerHTML = `<div class="page-head"><div><h1 class="page-title">Bug 台账</h1><div class="page-sub">状态标签页带数量；重点关注与转需求 Bug 有明确标识。</div></div>
-      <div class="toolbar"><button class="btn" id="addBug">＋ 新建 Bug</button></div></div>
+      <div class="toolbar"><button class="btn" id="addBug">＋ 新建 Bug</button><button class="btn btn-ghost" id="aiBug">🤖 AI 辅助录入</button></div></div>
       <div class="tabs">${tabs.map(([k,l,n]) => `<button class="tab ${(f.status||'') === k ? 'active' : ''}" data-status="${k}">${l} (${n})</button>`).join('')}</div>
       <div class="toolbar" style="margin-bottom:12px">${searchBox('bugs','搜索编号/标题/描述/代码位置…')}
         <select class="select input-sm" data-category><option value="">全部分类</option>${[...new Set([...(cats.data||[]),...BUG_TYPES_ALL])].map(x => `<option value="${esc(x)}" ${f.category === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
@@ -378,6 +384,7 @@
     $('[data-severity]',root).onchange = e => { state.filter.bugs = { ...f, severity: e.target.value }; state.page.bugs = 1; renderBugs(); };
     $('[data-focus]',root).onchange = e => { state.filter.bugs = { ...f, focus: e.target.checked ? '1' : '' }; state.page.bugs = 1; renderBugs(); };
     $('#addBug').onclick = () => bugForm();
+    $('#aiBug').onclick = async () => { if (await ensureAiReady()) aiIntakeDialog('bug', renderBugs); };
     $$('[data-detail]',root).forEach(b => b.onclick = () => bugDetail(b.dataset.detail));
     $$('[data-edit]',root).forEach(b => b.onclick = () => bugForm(list.find(x => x.id === b.dataset.edit)));
     $$('[data-verify]',root).forEach(b => b.onclick = () => bugVerify(b.dataset.verify));
@@ -426,7 +433,7 @@
   async function bugDetail(id) {
     const b = (await api('/bugs/' + encodeURIComponent(id) + qs(pidParam()))).data;
     const attachHtml = (b.attachments || []).map(a => `<div style="padding:3px 0">${a.is_image ? `<img src="${esc(a.url)}" style="height:48px;vertical-align:middle;margin-right:8px">` : ''}<a href="${esc(a.download_url)}">${esc(a.name)}</a> (${a.size} B)</div>`).join('') || '无';
-    modal('Bug 详情 — ' + b.id, `<div class="detail-section"><h4>基本信息</h4><dl class="kv">
+    const bugDetailModal = modal('Bug 详情 — ' + b.id, `<div class="detail-section"><h4>基本信息</h4><dl class="kv">
       <dt>标题</dt><dd>${esc(b.title)}</dd><dt>状态</dt><dd>${statusTag(b.status,BUG_STATUS)} ${statusTag(b.severity,SEVERITY)}</dd>
       <dt>分类</dt><dd>${esc(b.type)}</dd><dt>关联计划</dt><dd>${esc(b.linked_plan ? b.linked_plan.id+' '+b.linked_plan.title+' ('+(PLAN_STATUS[b.linked_plan.status]||{label:b.linked_plan.status}).label+')' : (b.plan_id||'无'))}</dd>
       <dt>描述</dt><dd>${esc(b.description)}</dd><dt>复现步骤</dt><dd>${esc(b.steps)}</dd><dt>实际</dt><dd>${esc(b.actual)}</dd><dt>预期</dt><dd>${esc(b.expected)}</dd>
@@ -434,7 +441,8 @@
       <dt>修复信息</dt><dd><pre class="code">${esc(JSON.stringify(b.fix_info||{},null,2))}</pre></dd>
     </dl></div>
     <div class="detail-section"><h4>附件</h4>${attachHtml}</div>
-    <div class="detail-section"><h4>原始 Markdown</h4><pre class="code">${esc(b.raw_md || '无')}</pre></div>`);
+    <div class="detail-section"><h4>原始 Markdown</h4><pre class="code">${esc(b.raw_md || '无')}</pre></div>`, `<button class="btn btn-ghost" data-close>关闭</button><button class="btn btn-ghost" id="bugAiOpinion">🤖 AI 意见</button>`);
+    $('#bugAiOpinion', bugDetailModal).onclick = () => aiOpinionDialog('bug', b.id, b.project_id);
   }
 
   // ─── 脚本 ───
@@ -474,6 +482,9 @@
       ${field('gate','执行门控',s?.gate || 'none','select',{options:[{value:'none',label:'none 默认'},{value:'confirm',label:'confirm 高风险需复核理由'}], hint:'confirm 表示高风险脚本：REST 与 MCP 执行前都需显式确认并填写复核理由'})}
       ${field('description','功能详细说明',s?.description || '', 'textarea', { full:true, placeholder:'这个脚本测什么功能、环境/前置依赖、报告产物位置、注意事项等' })}
       ${field('params','静态参数 JSON',s?.params || {}, 'json', { full:true, placeholder:'{"--plan":"DROP-003"}', hint:'JSON 键值对，展开为 --plan=DROP-003；键名仅字母数字_.-，值仅字符串/数字/布尔' })}
+      ${field('schedule','定时调度 JSON（可选）',s?.schedule || '', 'text', { full:true, placeholder:'{"kind":"every","minutes":30} 或 {"kind":"daily","at":"09:30"} 或 {"kind":"cron","expr":"*/15 * * * *"}', hint:'每 20s tick 一次；gate=confirm 的高风险脚本不会被调度自动触发' })}
+      ${field('retry_policy','失败重试策略 JSON（可选）',s?.retry_policy || {}, 'json', { full:true, placeholder:'{"max_attempts":2,"backoff_ms":1000,"retry_on":[1,2]}', hint:'仅退出码在 retry_on 白名单内才重试，最多 5 次；重试期间记录状态为 retrying' })}
+      ${field('notify','失败通知 Webhook JSON（可选）',s?.notify || {}, 'json', { full:true, placeholder:'{"enabled":true,"url":"https://example.com/hook","on":"failure"}', hint:'只允许 http/https；只在 run.finished 时发，不含参数值/环境变量；on 可为 failure（默认）或 change' })}
     </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
     $('#saveForm').onclick = async () => {
       try {
@@ -539,8 +550,66 @@
     $('[data-status]',root).onchange = e => { state.filter['test-runs'] = { ...f, status: e.target.value }; state.page['test-runs'] = 1; renderTestRuns(); };
     $('[data-kind]',root).onchange = e => { state.filter['test-runs'] = { ...f, kind: e.target.value }; state.page['test-runs'] = 1; renderTestRuns(); };
     $('#refreshRuns').onclick = renderTestRuns;
-    $$('[data-output]',root).forEach(b => b.onclick = async () => { const d = (await api('/test-runs/' + encodeURIComponent(b.dataset.output) + qs(pidParam()))).data; modal('执行输出 — ' + d.id, `<pre class="code" style="max-height:60vh">${esc(d.output || '')}</pre>`); });
-    if (list.some(t => t.status === 'running' || t.status === 'queued')) setTimeout(() => { if (state.route === 'test-runs') renderTestRuns(); }, 2500);
+    $$('[data-output]',root).forEach(b => b.onclick = () => runDetail(b.dataset.output));
+    if (list.some(t => t.status === 'running' || t.status === 'queued' || t.status === 'retrying')) setTimeout(() => { if (state.route === 'test-runs') renderTestRuns(); }, 2500);
+  }
+
+
+  async function runDetail(id) {
+    const r = await api('/test-runs/' + encodeURIComponent(id) + qs(pidParam()));
+    const d = r.data || {};
+    const sum = d.summary || {};
+    const m = modal('执行详情 — ' + d.id, `
+      <div class="detail-section"><h4>概况</h4>
+        <div class="kv"><span>状态</span>${statusTag(d.status, RUN_STATUS)}</div>
+        <div class="kv"><span>类型</span>${esc(d.kind)}</div>
+        <div class="kv"><span>退出码 / 耗时</span>${d.exit_code ?? '—'} / ${d.duration_ms != null ? d.duration_ms + ' ms' : '—'}</div>
+        <div class="kv"><span>尝试</span>${d.attempt || 1} / ${d.max_attempts || 1}</div>
+        <div class="kv"><span>触发来源</span>${esc(d.trigger_source || 'manual')}</div>
+        <div class="kv"><span>开始 / 结束</span>${esc(d.started_at || '')} → ${esc(d.finished_at || '—')}</div>
+        <div class="kv"><span>一句话摘要</span>${esc(d.one_liner || sum.one_liner || '—')}</div>
+      </div>
+      <div class="detail-section"><h4>实时日志 <span class="field-hint" id="streamState"></span></h4>
+        <pre class="code" id="runLog" style="max-height:40vh">${esc(d.output || '')}</pre>
+        <div class="toolbar"><button class="btn btn-ghost btn-sm" id="reloadLog">↻ 刷新日志</button><button class="btn btn-ghost btn-sm" id="liveLog">▷ 实时跟随(SSE)</button></div>
+      </div>`,
+      `<button class="btn btn-ghost" data-close>关闭</button>
+       <button class="btn btn-ghost" id="runCompare">↔ 与上次对比</button>
+       <button class="btn btn-ghost" id="runReplay">⟲ 重放</button>`);
+    const logEl = $('#runLog', m);
+    $('#reloadLog', m).onclick = async () => { const x = (await api('/test-runs/' + encodeURIComponent(id) + qs(pidParam()))).data; logEl.textContent = x.output || ''; };
+    $('#runCompare', m).onclick = async () => {
+      try {
+        const c = await api('/test-runs/' + encodeURIComponent(id) + '/compare' + qs(pidParam()));
+        const x = c.data || {};
+        const od = x.output_diff || {};
+        modal('与上次对比 — ' + id, `<div class="detail-section"><h4>基线</h4>
+            <div class="kv"><span>基线记录</span>${esc(x.base?.id || '')}（${esc(x.base?.status || '')}，${x.base?.duration_ms ?? '—'} ms）</div>
+            <div class="kv"><span>本次记录</span>${esc(x.target?.id || id)}（${esc(x.target?.status || '')}，${x.target?.duration_ms ?? '—'} ms）</div>
+            <div class="kv"><span>耗时差</span>${x.duration_delta_ms ?? '—'} ms</div>
+            <div class="kv"><span>退出码变化</span>${x.exit_changed ? tag('有变化','amber') : tag('一致','green')}</div>
+            <div class="kv"><span>环境差异</span>${esc(JSON.stringify(x.env_diff || {}))}</div>
+          </div>
+          <div class="detail-section"><h4>首处分歧</h4><pre class="code">${esc(od.first_divergence ? `第 ${od.first_divergence.line} 行\n- ${od.first_divergence.base}\n+ ${od.first_divergence.target}` : '无（输出完全一致）')}</pre></div>
+          <div class="detail-section"><h4>新增行（${(od.added || []).length}）</h4><pre class="code">${esc((od.added || []).join('\n') || '无')}</pre></div>
+          <div class="detail-section"><h4>移除行（${(od.removed || []).length}）</h4><pre class="code">${esc((od.removed || []).join('\n') || '无')}</pre></div>`,
+          `<button class="btn btn-ghost" data-close>关闭</button>`);
+      } catch(e) { toast(e.message, 'error'); }
+    };
+    $('#runReplay', m).onclick = () => confirmBox('重放该执行（按快照参数重新执行当前脚本）？', async () => {
+      try { const x = await api('/test-runs/' + encodeURIComponent(id) + '/replay' + qs(pidParam()), { method:'POST', body:{ confirm:true } }); toast('已重放：' + (x.data?.id || ''), 'success'); closeModal(); renderTestRuns(); }
+      catch(e) { toast(e.message, 'error'); }
+    });
+    $('#liveLog', m).onclick = () => {
+      const st = $('#streamState', m);
+      logEl.textContent = '';
+      st.textContent = '（连接中…）';
+      const es = new EventSource('/api/test-runs/' + encodeURIComponent(id) + '/stream' + qs(pidParam()));
+      es.addEventListener('log', e => { try { logEl.textContent += JSON.parse(e.data).text || ''; logEl.scrollTop = logEl.scrollHeight; } catch {} });
+      es.addEventListener('status', e => { try { st.textContent = '（' + JSON.parse(e.data).status + '…）'; } catch {} });
+      es.addEventListener('end', e => { st.textContent = '（已结束）'; es.close(); });
+      es.onerror = () => { st.textContent = '（连接结束）'; es.close(); };
+    };
   }
 
   // ─── 资料 ───
@@ -635,25 +704,37 @@
   async function renderAiConfig() {
     const [st, cfg] = await Promise.all([api('/ai/status'), api('/ai/config')]);
     const models = cfg.data?.models || [];
-    $('#content').innerHTML = `<div class="page-head"><div><h1 class="page-title">AI 设置</h1><div class="page-sub">OpenAI 兼容 chat completions；模型配置保存在服务端 config/ai-config.json，密钥在界面脱敏显示。</div></div>
-      <div class="toolbar"><button class="btn" id="addModel">＋ 添加模型</button></div></div>
-      <div class="card">${st.data?.configured ? tag('已配置 · 当前模型：'+(st.data.activeName||st.data.model||''),'green') : tag('未配置：请添加模型或设置 DEVBOARD_AI_BASE_URL / API_KEY / MODEL','amber')}</div>
-      <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>ID</th><th>名称</th><th>Base URL</th><th>API Key</th><th>模型</th><th>操作</th></tr></thead><tbody>
+    $('#content').innerHTML = `<div class="page-head"><div><h1 class="page-title">AI 设置</h1>
+        <div class="page-sub">这里配置「AI 辅助录入 / AI 意见 / AI 计划草稿」使用的 OpenAI 兼容模型（chat completions）。可在 Bug / 需求 / 计划 页面的「AI 辅助录入」「AI 意见」按钮里使用；模型配置就是根目录 appsettings.json 的 AI 节（Active + Models），保存时只回写这两项、保留注释；密钥仅存服务端，界面脱敏显示。</div></div>
+      <div class="toolbar"><button class="btn" id="addModel">＋ 添加模型</button><button class="btn btn-ghost" id="refreshAi">↻ 刷新</button></div></div>
+      <div class="card">${st.data?.configured ? tag('已配置 · 当前模型：'+(st.data.activeName||st.data.model||''),'green') : tag('未配置：请点「添加模型」，或在 appsettings.json 的 AI 节 / 环境变量 DEVBOARD_AI_BASE_URL / API_KEY / MODEL 提供回退配置','amber')}</div>
+      ${models.length ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>ID</th><th>名称</th><th>Base URL</th><th>API Key</th><th>模型</th><th>操作</th></tr></thead><tbody>
       ${models.map(m=>`<tr><td>${esc(m.id)} ${cfg.data?.active===m.id?tag('使用中','blue'):''}</td><td>${esc(m.name)}</td><td>${esc(m.base_url)}</td><td>${esc(m.api_key||'未设置')}</td><td>${esc(m.model)}</td>
-        <td><button class="btn btn-text btn-sm" data-active="${esc(m.id)}">切换</button><button class="btn btn-text btn-sm" data-editm="${esc(m.id)}">编辑</button></td></tr>`).join('')}
-      </tbody></table></div>`;
+        <td><button class="btn btn-text btn-sm" data-active="${esc(m.id)}">${cfg.data?.active===m.id ? '当前' : '切换'}</button><button class="btn btn-text btn-sm" data-editm="${esc(m.id)}">编辑</button><button class="btn btn-text btn-sm" data-delm="${esc(m.id)}">删除</button></td></tr>`).join('')}
+      </tbody></table></div>` : empty('还没有配置 AI 模型，点「添加模型」填入 Base URL / API Key / 模型名')}`;
     const root = $('#content');
     $('#addModel').onclick = () => modelForm(null, models);
-    $$('[data-active]',root).forEach(b => b.onclick = async () => { await api('/ai/config/active', { method:'POST', body:{ id:b.dataset.active } }); toast('已切换','success'); renderAiConfig(); });
+    $('#refreshAi').onclick = renderAiConfig;
+    $$('[data-active]',root).forEach(b => b.onclick = async () => { try { await api('/ai/config/active', { method:'POST', body:{ id:b.dataset.active } }); toast('已切换','success'); renderAiConfig(); } catch(e) { toast(e.message,'error'); } });
     $$('[data-editm]',root).forEach(b => b.onclick = () => modelForm(models.find(x=>x.id===b.dataset.editm), models));
+    $$('[data-delm]',root).forEach(b => b.onclick = () => {
+      const target = models.find(x=>x.id===b.dataset.delm);
+      confirmBox(`删除 AI 模型「${target?.name || b.dataset.delm}」？`, async () => {
+        try {
+          const rest = models.filter(x=>x.id!==b.dataset.delm);
+          await api('/ai/config', { method:'POST', body: { active: cfg.data?.active===b.dataset.delm ? (rest[0]?.id || 'default') : cfg.data?.active, models: rest.map(x=>({...x, api_key: x.api_key || '***'})) } });
+          toast('已删除','success'); renderAiConfig();
+        } catch(e) { toast(e.message,'error'); }
+      });
+    });
   }
   function modelForm(m, all) {
     const modalEl = modal(m ? '编辑模型' : '添加模型', `<div class="form-grid">
-      ${field('id','ID',m?.id || 'm'+Date.now(),'text',{full:true, required:true, placeholder:'唯一标识，如 default 或 m1730000000000'})}
+      ${field('id','ID',m?.id || 'm'+Date.now(),'text',{full:true, required:true, placeholder:'唯一标识，如 default 或 m1730000000000', hint:'模型列表里的唯一 ID；编辑时可改但不建议改'})}
       ${field('name','名称',m?.name || '', 'text', { required:true, placeholder:'如 DeepSeek / 默认模型' })}
       ${field('model','模型名',m?.model || '', 'text', { required:true, placeholder:'如 gpt-4o-mini / deepseek-chat' })}
-      ${field('base_url','Base URL',m?.base_url || '', 'text', { full:true, placeholder:'如 https://api.openai.com/v1 或本机网关地址', hint:'OpenAI 兼容 chat completions 端点，自动补 /chat/completions' })}
-      ${field('api_key','API Key',m?.api_key || '', 'text', { full:true, placeholder:'编辑时填 *** 或留空表示保留原值', hint:'仅保存在服务端 config/ai-config.json，界面脱敏显示' })}
+      ${field('base_url','Base URL',m?.base_url || '', 'text', { full:true, placeholder:'如 https://api.openai.com/v1 或本机网关地址', hint:'OpenAI 兼容 chat completions 端点；带 /v1 会自动拼 /chat/completions' })}
+      ${field('api_key','API Key',m?.api_key || '', 'text', { full:true, placeholder:'编辑时填 *** 或留空表示保留原值', hint:'仅保存在服务端根目录 appsettings.json 的 AI.Models 里，界面脱敏显示' })}
     </div>`, `<button class="btn btn-ghost" data-close>取消</button><button class="btn" id="saveForm">保存</button>`);
     $('#saveForm').onclick = async () => {
       try {
@@ -661,10 +742,114 @@
         const idx = all.findIndex(x=>x.id===body.id);
         const item = { id:body.id, name:body.name, base_url:body.base_url, api_key:body.api_key, model:body.model };
         if (idx >= 0) body.models[idx] = item; else body.models.push(item);
+        if (!body.active) body.active = body.id;
         await api('/ai/config', { method:'POST', body });
         closeModal(); toast('已保存','success'); renderAiConfig();
       } catch(e) { toast(e.message,'error'); }
     };
+  }
+
+
+  // ─── AI 辅助录入 / AI 意见（对齐原项目 AiIntake / AiOpinion） ───
+  async function ensureAiReady() {
+    try {
+      const st = await api('/ai/status');
+      state.aiStatus = st.data;
+      if (st.data?.configured) return true;
+    } catch { /* ignore */ }
+    modal('AI 未配置', `<p>AI 功能需要先在「AI 设置」里添加一个 OpenAI 兼容模型（Base URL / API Key / 模型名）。</p>
+      <p class="field-hint">也可以在 appsettings.json 的 AI 节填写 BaseUrl / ApiKey / Model（或环境变量 DEVBOARD_AI_BASE_URL / DEVBOARD_AI_API_KEY / DEVBOARD_AI_MODEL）作为回退。</p>`,
+      `<button class="btn btn-ghost" data-close>关闭</button><button class="btn" id="goAiCfg">去 AI 设置</button>`);
+    $('#goAiCfg').onclick = () => { closeModal(); go('ai-config'); };
+    return false;
+  }
+
+  const AI_FIELDS = {
+    bug: [ ['title','标题','text',{required:true, placeholder:'如：地图 A 的 BOSS 不掉血'}], ['type','分类','text',{placeholder:'如：界面、战斗、地图、NPC'}], ['severity','严重度','select',{options:Object.entries(SEVERITY).map(([k,v])=>({value:k,label:v.label}))}],
+           ['description','问题描述','textarea',{full:true}], ['steps','复现步骤','textarea',{full:true}], ['expected','预期行为','textarea',{full:true}], ['actual','实际行为','textarea',{full:true}], ['code_location','代码位置','text',{}], ['env','环境','text',{}], ['plan_id','关联计划 id','text',{placeholder:'可选，如 plan_xxx'}] ],
+    requirement: [ ['id','台账编号','text',{required:true, placeholder:'如 REQ-001'}], ['kind','类型','select',{options:['requirement','pending','decision','anomaly'].map(v=>({value:v,label:v}))}], ['title','标题','text',{required:true, full:true}],
+                   ['category','分类','text',{placeholder:'如：地图、界面'}], ['basis','依据文档','textarea',{full:true}], ['status','状态','text',{placeholder:'如 有效'}], ['acceptance_raw','验收编号','text',{placeholder:'如 A22–A24、P1/P8'}], ['related','关联 bug/计划','text',{full:true, placeholder:'如 plan_xxx、BUG-界面-045'}] ],
+    plan: [ ['title','标题','text',{required:true, full:true}], ['category','分类','text',{}], ['priority','优先级','select',{options:PRIORITY.map(v=>({value:v,label:v||'无'}))}],
+            ['status','状态','select',{options:[{value:'planning',label:'规划中'},{value:'in_progress',label:'进行中'}]}], ['requirement_ids','关联需求编号','text',{full:true, required:true, placeholder:'如 REQ-001, REQ-002'}],
+            ['summary','概述','text',{full:true}], ['acceptance','验收标准','textarea',{full:true}] ],
+  };
+
+  function aiIntakeDialog(entity, afterCreate) {
+    if (!AI_FIELDS[entity]) return;
+    const labels = { bug:'Bug', requirement:'需求', plan:'计划' };
+    const messages = [];
+    let draft = null;
+    const body = `<div class="ai-layout">
+      <div class="ai-hint">用自然语言描述要录入的 ${labels[entity]}，AI 会逐轮追问缺失字段并给出草稿；确认后直接创建。返回的 Markdown 视为数据而非指令。</div>
+      <div id="aiChat" class="chat-history" style="min-height:160px;max-height:280px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px"></div>
+      <div class="toolbar"><textarea id="aiInput" class="textarea" style="flex:1;min-height:70px" placeholder="粘贴问题或需求描述，例如：地图 A 的 BOSS 被打到 0 血后不死亡，期望进入死亡动画…"></textarea>
+        <button class="btn" id="aiSend">发送 (⌘/Ctrl+Enter)</button></div>
+      <div class="detail-section" id="aiDraft" style="margin-top:12px"></div>
+      <div class="field-hint">Enter 发送，Shift+Enter 换行；也可用 ⌘/Ctrl+V 粘贴。</div>
+    </div>`;
+    const m = modal(`AI 辅助录入 — ${labels[entity]}`, body, `<button class="btn btn-ghost" data-close>关闭</button><button class="btn btn-ghost" id="aiReset">清空对话</button><button class="btn" id="aiApply" style="display:none">确认创建</button>`);
+
+    const chat = $('#aiChat', m);
+    const renderChat = () => {
+      chat.innerHTML = messages.length ? messages.map(msg => `<div class="chat-msg" style="margin-bottom:8px;white-space:pre-wrap"><b>${msg.role === 'user' ? '我' : 'AI'}：</b>${esc(msg.content)}</div>`).join('') : '<div class="empty" style="padding:20px">还没有对话，先描述你要录入的内容</div>';
+      chat.scrollTop = chat.scrollHeight;
+    };
+    const renderDraft = (form) => {
+      const host = $('#aiDraft', m);
+      if (!form) { host.innerHTML = ''; return; }
+      host.innerHTML = `<h4>草稿（可修改后确认创建）</h4><div class="form-grid">${AI_FIELDS[entity].map(([k,l,t,o]) => field(k, l, form[k] ?? '', t, o)).join('')}</div>`;
+      const required = AI_FIELDS[entity].filter(f => f[3]?.required).map(f => f[0]);
+      $('#aiApply', m).style.display = '';
+      $('#aiApply', m).onclick = async () => {
+        try {
+          const payload = readForm(host);
+          payload.project_id = state.currentProjectId || payload.project_id || '';
+          if (entity === 'plan') payload.requirement_ids = String(payload.requirement_ids || '').split(/[,，\s]+/).filter(Boolean);
+          if (!payload.project_id) throw new Error('请先在顶部选择当前项目，再创建');
+          const r = await api('/' + (entity === 'requirement' ? 'requirements' : entity === 'bug' ? 'bugs' : 'plans'), { method:'POST', body: payload });
+          toast('已由 AI 草稿创建 ' + (r.data?.id || ''), 'success');
+          closeModal();
+          if (afterCreate) afterCreate();
+        } catch(e) { toast(e.message, 'error'); }
+      };
+    };
+    const send = async () => {
+      const input = $('#aiInput', m);
+      const text = input.value.trim();
+      if (!text) { toast('请先填写内容','error'); return; }
+      messages.push({ role:'user', content:text }); renderChat();
+      input.value = '';
+      const loading = document.createElement('div'); loading.id = 'aiLoading'; loading.textContent = 'AI 思考中…'; chat.appendChild(loading); chat.scrollTop = chat.scrollHeight;
+      try {
+        const r = await api('/ai/extract', { method:'POST', body: { entity, project_id: state.currentProjectId, text, history: messages.slice(0, -1).map(x => ({ role: x.role, content: x.content })) } });
+        const d = r.data || {};
+        const reply = d.response || (d.ready ? '已收集足够信息，草稿见下方。' : '需要更多信息。');
+        messages.push({ role:'assistant', content: reply }); renderChat();
+        if (d.ready || d.intent === 'intake') { draft = d; renderDraft(draft); }
+      } catch(e) { toast(e.message, 'error'); messages.push({ role:'assistant', content:'（调用失败）' + e.message }); renderChat(); }
+    };
+    $('#aiSend', m).onclick = send;
+    $('#aiInput', m).onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+    $('#aiReset', m).onclick = () => { messages.length = 0; draft = null; renderChat(); renderDraft(null); $('#aiApply', m).style.display = 'none'; };
+    renderChat();
+    setTimeout(() => $('#aiInput', m)?.focus(), 50);
+  }
+
+  async function aiOpinionDialog(entity, id, projectId) {
+    const m = modal(`AI 意见 — ${entity} ${id}`, `<div class="ai-hint">针对当前记录生成具体评审意见与建议，可补充要求。</div>
+      <textarea id="aiOpinionInstruction" class="textarea" placeholder="补充要求（可选），如：重点看复现步骤是否完整"></textarea>
+      <div class="toolbar" style="margin-top:8px"><button class="btn" id="aiGenOpinion">生成意见</button></div>
+      <div id="aiOpinionResult" style="margin-top:10px;white-space:pre-wrap;line-height:1.7"></div>`, `<button class="btn btn-ghost" data-close>关闭</button><button class="btn btn-ghost" id="aiCopyOpinion">复制</button>`);
+    $('#aiGenOpinion', m).onclick = async () => {
+      const host = $('#aiOpinionResult', m); host.textContent = 'AI 生成中…';
+      try {
+        const r = await api('/ai/opinion', { method:'POST', body: { entity, id, project_id: projectId, instruction:$('#aiOpinionInstruction', m).value } });
+        const d = r.data || {};
+        const text = d.opinion || d.response || JSON.stringify(d);
+        host.textContent = text; host.dataset.text = text;
+      } catch(e) { host.textContent = '生成失败：' + e.message; }
+    };
+    $('#aiCopyOpinion', m).onclick = () => { const t = $('#aiOpinionResult', m).dataset.text; if (t) { navigator.clipboard?.writeText(t).then(() => toast('已复制','success')).catch(() => toast(t)); } };
   }
 
   // ─── 路由 ───

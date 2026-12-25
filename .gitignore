@@ -8,6 +8,7 @@ artifacts/
 
 # 本地数据（不进 git）
 data/
+logs/
 server/data/
 *.db
 *.db-log

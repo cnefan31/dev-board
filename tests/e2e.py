@@ -107,6 +107,22 @@ check("create approval", ap["status"]=="pending")
 dec=req("POST","/api/approvals/"+ap["id"]+"/decide",{"project_id":pid,"approved":True})["data"]
 check("approve applied", dec["status"]=="approved" and req("GET","/api/scripts/"+sc["id"],{"project_id":pid})["data"]["description"]=="新说明")
 
+# AI 配置：保存到根 appsettings.json（保留注释）、读回、状态反映 configured
+import re as _re
+_ai_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "appsettings.json")
+_before = open(_ai_file, encoding="utf-8").read()
+_saved = req("POST","/api/ai/config",{"models":[{"id":"e2e-ai","name":"E2E 模型","base_url":"https://ai.example.com/v1","api_key":"sk-e2e","model":"e2e-model"}]})["data"]
+check("ai config save", _saved["active"]=="e2e-ai" and _saved["models"][0]["id"]=="e2e-ai", str(_saved)[:120])
+_got = req("GET","/api/ai/config")["data"]
+check("ai config 读回（非空模型）", _got["models"] and _got["models"][0]["name"]=="E2E 模型" and _got["models"][0]["model"]=="e2e-model", str(_got)[:160])
+check("ai config 落盘 appsettings.json", "e2e-model" in open(_ai_file, encoding="utf-8").read())
+check("ai config 写回保留注释", "// ── NLog 日志目标与规则" in open(_ai_file, encoding="utf-8").read())
+_st = req("GET","/api/ai/status")["data"]
+check("ai status configured", _st["configured"] is True and _st["activeName"]=="E2E 模型", str(_st)[:120])
+# 还原 AI.Models 为空，避免把测试模型留在产物配置里
+req("POST","/api/ai/config",{"active":"","models":[]})
+check("ai config 清空后未配置", req("GET","/api/ai/status")["data"]["configured"] is False)
+
 # token auth check (separate server would be needed; skip)
 # Ctrl+C / SIGINT 正常退出
 import signal

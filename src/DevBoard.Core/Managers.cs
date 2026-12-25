@@ -175,7 +175,7 @@ public sealed partial class Manager
         if (existing == null) return Result<Dictionary<string, object>>.Fail("id", "项目不存在");
         Ws.Projects.Delete(id);
         Ws.CloseProjectDbs(id);
-        var dataDir = System.IO.Path.Combine(existing.Path, ".dev-board");
+        var dataDir = System.IO.Path.Combine(existing.Path, Workspace.ProjectDataDirName);
         return Result<Dictionary<string, object>>.OkResult(new Dictionary<string, object> { ["deleted"] = true, ["dataDir"] = dataDir });
     }
 

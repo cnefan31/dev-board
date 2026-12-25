@@ -10,10 +10,12 @@ def assert_true(name, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + name + (" " + detail if detail else ""))
     if not cond: sys.exit(1)
 
-assert_true("nlog.config 存在", os.path.exists(os.path.join(ROOT, "nlog.config")))
-assert_true("默认配置 dev-board.json 存在", os.path.exists(os.path.join(ROOT, "config/dev-board.json")))
-cfg = open(os.path.join(ROOT, "config/dev-board.json"), encoding="utf-8").read()
-assert_true("配置带注释与占位符说明", "//" in cfg and "环境变量" in cfg and "占位符" in cfg or "填入" in cfg)
+
+assert_true("统一配置 appsettings.json 存在", os.path.exists(os.path.join(ROOT, "appsettings.json")))
+cfg = open(os.path.join(ROOT, "appsettings.json"), encoding="utf-8").read()
+assert_true("配置带注释与占位符说明", "//" in cfg and "环境变量" in cfg and ("占位符" in cfg or "<" in cfg))
+assert_true("NLog 配置在 appsettings.json 内", '"NLog"' in cfg and '"targets"' in cfg)
+assert_true("不再存在独立 nlog.config", not os.path.exists(os.path.join(ROOT, "nlog.config")))
 
 def run(port, level, expect_logs):
     d = f"/tmp/db-logcheck-{port}"; logs = f"/tmp/db-logcheck-{port}-logs"

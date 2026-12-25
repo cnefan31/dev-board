@@ -85,31 +85,39 @@ PORT=5183 DEVBOARD_DATA_DIR=/tmp/data ./artifacts/aot/server/dev-board
 
 ## 日志（ILogger + NLog）
 
-- 服务通过 `Microsoft.Extensions.Logging.ILogger` 写日志，底层由 **NLog**（`NLog.Extensions.Logging` 6.3.0）驱动；NLog 目标/格式在根目录 **`nlog.config`** 中配置，随发布产物一起分发。
+- 所有配置都在根目录 **`appsettings.json`** 一处（JSONC，带注释），重写后不再有独立的 `nlog.config` 与 `config/` 目录。
+- 服务通过 `Microsoft.Extensions.Logging.ILogger` 写日志，底层由 **NLog**（`NLog.Extensions.Logging` 6.3.0）驱动；NLog 的 `targets` / `rules` 写在 `appsettings.json` 的 **`NLog`** 节（`Logging.NLogConfig` 可另指外部 nlog.config，默认空）。
 - 默认双路输出：**控制台**（`LEVEL: message`）+ **文件**（`<日志目录>/dev-board-<日期>.log`，`长日期|级别|Logger|消息`，按天滚动保留 7 天）。
-- 日志级别由 `config/dev-board.json` 的 `logging.min_level` 或环境变量 `DEVBOARD_LOG_LEVEL` 控制（Trace/Debug/Info/Warn/Error/Fatal）；日志目录由 `logging.directory` / `DEVBOARD_LOG_DIR` 控制。
-- 已覆盖：启动/停止生命周期、配置解析、HTTP 访问日志（NanoHttp `AccessLog`，排除 `/api/health`、不记查询串、≥1s 慢请求 Warn）、鉴权失败、非本机 Host 拒绝、未捕获异常（含堆栈）、Bug/脚本增删改、脚本执行开始/结束/排队/门禁跳过、AI 调用失败。
-- 修改 `nlog.config` 重启后生效；可自行增加 target（如 `Network`、`Mail`）或调整 `rules`。
+- 日志级别由 `Logging.LogLevel` 或环境变量 `DEVBOARD_LOG_LEVEL` 控制（Trace/Debug/Info/Warn/Error/Fatal）；日志目录由 `Logging.Directory` / `DEVBOARD_LOG_DIR` 控制。
+- 已覆盖：启动/停止生命周期、配置解析、HTTP 访问日志（NanoHttp `AccessLog`，排除 `/api/health`、不记查询串、≥1s 慢请求 Warn）、鉴权失败、非本机 Host 拒绝、未捕获异常（含堆栈）、Bug/脚本增删改、脚本执行开始/结束/排队/门禁跳过/重试、AI 调用失败。
+- 修改 `appsettings.json` 重启后生效；可自行增加 target（如 `Network`、`Mail`）或调整 `rules` 数组。
 
-## 配置文件（config/dev-board.json）
+## 配置文件（根目录 appsettings.json）
 
-仓库提供带注释的 JSONC 默认配置（支持 `//` 注释与末尾逗号），**优先级：环境变量 > config/dev-board.json > 内置默认值**。
+**唯一默认配置来源**：仓库根目录 `appsettings.json`（JSONC：支持 `//` 与 `/* */` 注释、末尾逗号），构建时自动复制进发布产物。
+**优先级：环境变量（含双下划线路径，如 `Logging__LogLevel=Debug`）> `appsettings.Development.json` > `appsettings.local.json` > `appsettings.json` > 内置默认值**。
+旧的 `config/dev-board.json` 与 `nlog.config` 已删除，旧环境变量（`HOST`/`PORT`/`DEVBOARD_TOKEN`/`DEVBOARD_DATA_DIR`/`DEVBOARD_LOG_LEVEL`/`DEVBOARD_LOG_DIR`/`DEVBOARD_MCP_ALLOW_RUN`/`DEVBOARD_AI_*`…）继续兼容。
 
 | 节 | 键 | 默认 | 说明 / 环境变量 |
 |---|---|---|---|
-| server | host | `127.0.0.1` | 监听地址；非回环必须配 token（`HOST`） |
-| server | port | `5180` | 端口（`PORT`） |
-| server | token | 空 | 访问令牌，占位符已注释（`DEVBOARD_TOKEN`） |
-| data | data_dir | `data` | 注册表目录（`DEVBOARD_DATA_DIR`） |
-| logging | min_level | `Info` | 最低日志级别（`DEVBOARD_LOG_LEVEL`） |
-| logging | directory | `logs` | 日志目录（`DEVBOARD_LOG_DIR`） |
-| logging | nlog_config | `nlog.config` | NLog 配置文件 |
-| mcp | allow_run | `false` | 是否允许 MCP 直接跑脚本（`DEVBOARD_MCP_ALLOW_RUN`） |
-| ai | base_url / api_key / model | 空 | OpenAI 兼容回退（`DEVBOARD_AI_*`），界面「AI 设置」优先 |
-| security | attachment_max_mb | `50` | 附件上传上限 |
-| execution | concurrency / queue_timeout_sec | `1` / `1800` | 门禁互斥并发与排队超时 |
+| `Server` | `Host` | `127.0.0.1` | 监听地址；非回环必须配 Token（`HOST`） |
+| `Server` | `Port` | `5180` | 端口（`PORT`） |
+| `Server` | `Token` | 空 | 访问令牌（`DEVBOARD_TOKEN`） |
+| `Server` | `LoopbackHosts` | 4 个本机名 | 允许的 Host 头，防 DNS 重绑定 |
+| `Data` | `DataDir` | `data` | 注册表目录（`DEVBOARD_DATA_DIR`） |
+| `Data` | `ProjectDataDir` | `.dev-board` | 每项目数据目录名 |
+| `Security` | `AttachmentMaxMb` | `50` | 附件上传上限 |
+| `Security` | `ScriptOutputMaxKb` | `200` | 单条执行输出保留上限 |
+| `Execution` | `Concurrency` / `QueueTimeoutSec` | `1` / `1800` | 项目内串行并发 / 排队超时（`DEVBOARD_RUN_CONCURRENCY` / `DEVBOARD_RUN_QUEUE_TIMEOUT`） |
+| `Execution` | `ScheduleTickMs` | `20000` | 定时调度 tick 间隔（`DEVBOARD_SCHED_TICK_MS`） |
+| `Mcp` | `AllowRun` / `HttpPath` / `Stdio` | `false` / `/mcp` / `false` | MCP 相关（`DEVBOARD_MCP_ALLOW_RUN`、`DEVBOARD_MCP_STDIO`） |
+| `AI` | `BaseUrl` / `ApiKey` / `Model` | 空 | OpenAI 兼容回退（`DEVBOARD_AI_*`），界面「AI 设置」优先 |
+| `AI` | `TimeoutSec` | `90` | 单次 AI 请求超时 |
+| `AI` | `Active` / `Models` | 空 / `[]` | **界面「AI 设置」保存的多模型列表就在本文件**（保存时只回写这两个值，保留注释与其余配置） |
+| `Logging` | `LogLevel` / `Directory` / `NLogConfig` | `Info` / `logs` / 空 | 日志级别、目录；`NLogConfig` 可另指外部 nlog.config |
+| `NLog` | `targets` / `rules` | Console + File | NLog 底层目标与规则（见上） |
 
-需要本地覆盖时，复制 `config/dev-board.json` 为 `config/dev-board.local.json` 修改，或在环境变量中给出同义值。
+需要本地覆盖时，在根目录建 `appsettings.local.json`（不进 git）或 `appsettings.Development.json`，或使用环境变量。
 
 ## 安全
 
@@ -142,13 +150,21 @@ PORT=5183 DEVBOARD_DATA_DIR=/tmp/data ./artifacts/aot/server/dev-board
 
 `updatePlan(status=done)` 强制校验：至少 1 条关联需求、`config.test_cases` 非空、至少 1 条 `status=passed` 的 `test_run`（脚本或人工验证均可）。新计划创建必须带 `requirement_ids` 且不能直接建为 `done`。
 
-### 脚本执行：门禁互斥 + 调试排队
+### 脚本执行：门禁互斥 + 调试排队 + 执行增强
 
 - 同项目脚本串行（默认并发 1）；
-- 同一脚本已在运行/排队 → 直接返回 `status=skipped`，不起进程；
-- 同项目其它脚本在运行 → 进入 FIFO 队列并返回 `status=queued`；
+- 同一脚本已在运行/排队 → 默认直接返回 `status=skipped`，不起进程（传 `mode=wait` 才排队等待）；
+- 同项目其它脚本在运行 → 进入 FIFO 队列并返回 `status=queued` + `queue_position`；
 - 无 shell 注入（参数列表直传，`.cmd/.bat` 拒绝 cmd 元字符）；超时杀进程树；输出 200KB 截断；敏感参数在快照与历史中遮蔽为 `***`；
-- `gate=confirm` 的高风险脚本需显式 `confirm=true` + `confirm_note`；MCP 执行需 `confirm=true` 或 `DEVBOARD_MCP_ALLOW_RUN=1`。
+- `gate=confirm` 的高风险脚本需显式 `confirm=true` + `confirm_note`；MCP 执行需 `confirm=true` 或 `DEVBOARD_MCP_ALLOW_RUN=1`；
+- **执行增强（对齐上游 P1–P4）**：
+  - 结构化摘要 `summary`（含 `one_liner`/`stdout_lines`/`output_bytes`/`truncated`/`log_url`，顶层同时暴露 `one_liner`）与执行日志文件 `<项目>/.dev-board/logs/<runId>.log`（`log_path` 字段）；
+  - 重试策略 `retry_policy`：`{max_attempts, backoff_ms, retry_on:[退出码]}`，仅白名单退出码重试、最多 5 次，重试期间状态 `retrying`；
+  - 失败通知 `notify`：`{enabled, url, on:"failure"|"change", timeout_ms}`，仅 http/https，只发 `run.finished`，不含参数值/环境变量值；失败计数见 `/api/health` 的 `notify_failures`，日志在 `<项目>/.dev-board/logs/notify.log`；
+  - 实时日志 SSE：`GET /api/test-runs/:id/stream`（`meta` → `log`/`status` → `end`，按字节游标增量读）；
+  - 历史对比 `GET /api/test-runs/:id/compare?base=prev|last_success|<runId>`（`exit_changed` / `duration_delta_ms` / `env_diff` / `output_diff`）；重放 `POST /api/test-runs/:id/replay`；
+  - 入站触发令牌：`POST /api/test-runs/trigger-tokens`（返回 `tb_...`，库内只存 SHA-256）、`/trigger-tokens/revoke`、`POST /api/test-runs/trigger/:scriptId`（令牌校验 401 / 限流 60s 429 / 幂等键 `idempotency_key` 返回原记录）；
+  - 定时调度：脚本 `schedule` 支持 `{"kind":"every","minutes":30}`、`{"kind":"daily","at":"09:30"}`、`{"kind":"cron","expr":"*/15 * * * *"}`，tick 每 20s 由 `Execution.ScheduleTickMs` 控制；`gate=confirm` 脚本不接受无人值守调度。
 
 ### 资料库双向一致
 
@@ -160,6 +176,7 @@ PORT=5183 DEVBOARD_DATA_DIR=/tmp/data ./artifacts/aot/server/dev-board
 dev-board/
 ├── DevBoard.slnx
 ├── Directory.Build.props
+├── appsettings.json              # 唯一默认配置文件（JSONC，含 NLog 与 AI 模型列表）
 ├── publish-aot.sh
 ├── src/
 │   ├── DevBoard.Core/          # PicoDB 实体 + 数据层 + 统一校验 + 闭环计算 + 业务 Manager
@@ -168,11 +185,14 @@ dev-board/
 │   │   ├── Validation.cs       # REST 与 MCP 共用字段级校验
 │   │   ├── Closure.cs          # 需求派生状态 / 闭环缺口
 │   │   ├── Managers*.cs        # CRUD / 执行 / 资料库 / 审批
+│   │   ├── ManagersExec.cs     # 执行增强：日志文件 / summary / 重试 / 通知 / 触发令牌 / 调度
 │   │   ├── Schemas.cs          # JSON Schema 模板
 │   │   └── Constraints.cs      # AGENTS.md 托管块与骨架
 │   └── DevBoard.Server/        # 单应用入口（REST + MCP + 静态前端）
 │       ├── Program.cs
 │       ├── ApiRoutes.cs
+│       ├── AppConfig.cs        # 读 appsettings.json（Microsoft.Extensions.Configuration）
+│       ├── AiStore.cs / Jsonc.cs  # AI 模型列表读写 appsettings.json（保留注释）
 │       ├── McpTools.cs         # 47 个 MCP 工具
 │       └── wwwroot/            # 静态 HTML/CSS/JS
 ├── tools/                      # 迁移辅助脚本
@@ -183,15 +203,22 @@ dev-board/
 ## API 概览
 
 - 列表接口统一支持 `project_id`、`q`（多关键词 AND / 跨列 OR）、`category`/`status`/`priority`/`severity`/`focus`/`gap`、`page`/`limit`（不传返回全部，传了才分页），响应含 `page/page_size/total_pages/has_more/paginated`。
-- 主要端点：`/api/projects`、`/api/requirements`、`/api/plans`、`/api/bugs`、`/api/scripts`、`/api/links`、`/api/test-runs`、`/api/attachments`、`/api/files/raw`、`/api/docs`、`/api/acceptance`、`/api/approvals`、`/api/ai/*`、`/api/templates/:entity`、`/api/library/sync`、`/api/health`。
+- 主要端点：`/api/projects`、`/api/requirements`、`/api/plans`、`/api/bugs`、`/api/scripts`、`/api/links`、`/api/test-runs`（含 `/:id/stream`、`/:id/log`、`/:id/compare`、`/:id/replay`、`/trigger-tokens`、`/trigger/:scriptId`）、`/api/attachments`、`/api/files/raw`、`/api/docs`、`/api/acceptance`、`/api/approvals`、`/api/ai/*`（`status` / `config` / `extract` / `opinion` / `plan-draft` / `update-draft`）、`/api/templates/:entity`、`/api/library/sync`、`/api/health`。
 - MCP 47 工具：`get_template`、`list_projects`、`create_project`、`init_project_constraints`、`sync_project_constraints`、Bug/计划/脚本/关联/执行/验证/资料库全套工具。
 
 ## 验证
 
-`tests/e2e.py` 对 NativeAOT 产物执行全链路回归（静态前端、项目、需求、验收、计划闭环门槛、脚本执行与门禁互斥、Bug 人工验证、文档回写、审批队列、Ctrl+C/SIGINT 正常退出），35 项断言全绿；`tests/frontend_check.py` 检查静态前端取消按钮、必填标记与提示文案；MCP HTTP `/mcp` 与 `--stdio` 均返回 47 工具且与 REST 共享同一份数据。
+`tests/e2e.py` 对 NativeAOT 产物执行全链路回归（静态前端、项目、需求、验收、计划闭环门槛、脚本执行与门禁互斥、Bug 人工验证、文档回写、审批队列、Ctrl+C/SIGINT 正常退出），35 项断言全绿；`tests/frontend_check.py` 检查静态前端取消按钮、必填标记与提示文案（9 项）；`tests/logging_check.py` 校验 `appsettings.json` 统一配置与 Debug/Warn 级别日志输出（8 项）；MCP HTTP `/mcp` 与 `--stdio` 均返回 47 工具且与 REST 共享同一份数据。
 
 ```bash
 python3 tests/e2e.py
 python3 tests/frontend_check.py
 python3 tests/logging_check.py
 ```
+
+## 前端功能
+
+- 项目 / 需求 / 计划 / Bug / 测试脚本 / 测试记录 / 资料 / AI 设置 八个页面，侧边栏切换，顶栏选择当前项目。
+- 需求 / 计划 / Bug 页面有「🤖 AI 辅助录入」：自然语言多轮对话（`POST /api/ai/extract`，带 `history`），AI 给草稿后可在弹窗里修改并直接创建；Bug 详情与需求详情有「🤖 AI 意见」（`POST /api/ai/opinion`）。
+- AI 设置页：说明此页用途、添加/编辑/切换/删除模型，保存后写回 `appsettings.json` 的 `AI.Active` 与 `AI.Models`。
+- 测试记录「执行详情」：一句话摘要、实时日志（SSE 跟随）、与上次对比、重放；脚本表单支持 `schedule` / `retry_policy` / `notify` JSON。

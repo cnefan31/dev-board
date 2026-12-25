@@ -102,3 +102,7 @@ pre.code { background:var(--bg-secondary); border:1px solid var(--border); borde
 .thumbs { display:flex; gap:6px; flex-wrap:wrap; }
 .thumbs img { width:66px; height:48px; object-fit:cover; border-radius:5px; border:1px solid var(--border); cursor:zoom-in; }
 @media (max-width:700px) { .form-grid { grid-template-columns:1fr; } .sidebar { width:56px; } .nav-label { display:none; } }
+
+.ai-hint { font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:10px; }
+.chat-history { font-size:13px; line-height:1.6; }
+.chat-msg b { color:var(--accent); }

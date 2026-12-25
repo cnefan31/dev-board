@@ -1,159 +1,237 @@
-using System.Text;
-using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using NLog;
 using NLog.Extensions.Logging;
-using Microsoft.Extensions.Logging;
 
 namespace DevBoard.Server;
 
-/// <summary>JSONC 默认配置（支持 // 注释与末尾逗号），环境变量优先。</summary>
+/// <summary>
+/// 统一配置读取：根目录 appsettings.json（JSONC，允许 // 注释与末尾逗号）。
+/// 优先级：环境变量（双下划线路径，如 Logging__LogLevel=Debug）> appsettings.Development.json > appsettings.json > 内置默认。
+/// 也兼容旧的可单独覆盖文件 appsettings.local.json。
+/// </summary>
 public sealed class AppConfig
 {
+    // ── Server ──
     public string Host { get; init; } = "127.0.0.1";
     public int Port { get; init; } = 5180;
     public string Token { get; init; } = "";
-    public string DataDir { get; init; } = "data";
-    public string ProjectDataDir { get; init; } = ".dev-board";
-    public string LogLevel { get; init; } = "Info";
-    public string LogDirectory { get; init; } = "logs";
-    public string NLogConfig { get; init; } = "nlog.config";
-    public bool McpAllowRun { get; init; } = false;
-    public string McpHttpPath { get; init; } = "/mcp";
-    public bool McpStdio { get; init; } = false;
-    public string AiBaseUrl { get; init; } = "";
-    public string AiApiKey { get; init; } = "";
-    public string AiModel { get; init; } = "";
-    public string AiConfigFile { get; init; } = "config/ai-config.json";
-    public int AttachmentMaxMb { get; init; } = 50;
-    public int ScriptOutputMaxKb { get; init; } = 200;
-    public int ExecutionConcurrency { get; init; } = 1;
-    public int QueueTimeoutSec { get; init; } = 1800;
     public HashSet<string> LoopbackHosts { get; init; } = new(StringComparer.OrdinalIgnoreCase)
     {
         "127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1",
     };
+    // ── Data ──
+    public string DataDir { get; init; } = "data";
+    public string ProjectDataDir { get; init; } = ".dev-board";
+    // ── Security ──
+    public int AttachmentMaxMb { get; init; } = 50;
+    public int ScriptOutputMaxKb { get; init; } = 200;
+    // ── Execution ──
+    public int ExecutionConcurrency { get; init; } = 1;
+    public int QueueTimeoutSec { get; init; } = 1800;
+    /// <summary>定时调度 tick 间隔（毫秒），默认 20s。</summary>
+    public int ScheduleTickMs { get; init; } = 20000;
+    // ── Mcp ──
+    public bool McpAllowRun { get; init; }
+    public string McpHttpPath { get; init; } = "/mcp";
+    public bool McpStdio { get; init; }
+    // ── AI ──
+    public string AiBaseUrl { get; init; } = "";
+    public string AiApiKey { get; init; } = "";
+    public string AiModel { get; init; } = "";
+    /// <summary>appsettings.json 的实际路径（AI 模型列表所在的配置文件）。</summary>
+    public string SettingsFile { get; init; } = "";
+    public int AiTimeoutSec { get; init; } = 90;
+    // ── Logging ──
+    public string LogLevel { get; init; } = "Info";
+    public string LogDirectory { get; init; } = "logs";
+    public string NLogConfig { get; init; } = "";
+    /// <summary>appsettings.json 的 NLog 节原始 JSON（targets + rules），为空时用内置默认 Console+File。</summary>
+    public string NLogJson { get; init; } = "";
 
-    public static AppConfig Load(string baseDir)
+    public static AppConfig Load(string baseDir, string? explicitSettingsFile = null)
     {
-        var file = FindConfigFile(baseDir);
-        var root = file != null ? JsonDocument.Parse(StripJsonComments(File.ReadAllText(file)), new JsonDocumentOptions { AllowTrailingCommas = true }).RootElement : default;
+        var configFile = Path.Combine(baseDir, "appsettings.json");
+        var devFile = Path.Combine(baseDir, "appsettings.Development.json");
+        var localFile = Path.Combine(baseDir, "appsettings.local.json");
+        if (!File.Exists(configFile))
+        {
+            // 仓库根目录（源码运行 dotnet run 时）向上找一层
+            var parent = Path.Combine(baseDir, "..", "..", "..", "..");
+            if (File.Exists(Path.Combine(parent, "appsettings.json"))) configFile = Path.GetFullPath(Path.Combine(parent, "appsettings.json"));
+        }
 
-        string? Str(string section, string key, string? env = null)
+        try
         {
-            var v = env != null ? Environment.GetEnvironmentVariable(env) : null;
-            if (!string.IsNullOrEmpty(v)) return v;
-            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty(section, out var s) && s.ValueKind == JsonValueKind.Object && s.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String)
-                return p.GetString();
-            return null;
+            var builder = new ConfigurationBuilder();
+            if (File.Exists(configFile)) builder.AddJsonFile(configFile, optional: true, reloadOnChange: false);
+            if (File.Exists(localFile)) builder.AddJsonFile(localFile, optional: true, reloadOnChange: false);
+            if (File.Exists(devFile)) builder.AddJsonFile(devFile, optional: true, reloadOnChange: false);
+            builder.AddEnvironmentVariables();
+            var c = builder.Build();
+            return FromConfiguration(c, Path.GetFullPath(configFile));
         }
-        int? Int(string section, string key, string? env = null)
+        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException)
         {
-            var v = env != null ? Environment.GetEnvironmentVariable(env) : null;
-            if (!string.IsNullOrEmpty(v) && int.TryParse(v, out var n)) return n;
-            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty(section, out var s) && s.ValueKind == JsonValueKind.Object && s.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var pn)) return pn;
-            return null;
+            Console.Error.WriteLine($"[dev-board] appsettings.json 解析失败：{ex.Message}");
+            throw;
         }
-        bool? Bool(string section, string key, string? env = null)
+    }
+
+    private static AppConfig FromConfiguration(IConfiguration c, string settingsFile)
+    {
+        // 环境变量兼容旧名（HOST / PORT / DEVBOARD_TOKEN / DEVBOARD_DATA_DIR / DEVBOARD_LOG_LEVEL / DEVBOARD_LOG_DIR ...）
+        string? Env(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v : null;
+        string S(string key, string env, string fallback) => Env(env) ?? (c[key] is { Length: > 0 } v ? v : fallback);
+        int I(string key, string env, int fallback) => int.TryParse(Env(env), out var n) ? n : (int.TryParse(c[key], out var cn) ? cn : fallback);
+        bool B(string key, string env, bool fallback)
         {
-            var v = env != null ? Environment.GetEnvironmentVariable(env) : null;
-            if (!string.IsNullOrEmpty(v) && bool.TryParse(v, out var b)) return b;
-            if (v == "1") return true;
-            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty(section, out var s) && s.ValueKind == JsonValueKind.Object && s.TryGetProperty(key, out var p) && (p.ValueKind == JsonValueKind.True || p.ValueKind == JsonValueKind.False))
-                return p.GetBoolean();
-            return null;
+            var e = Env(env);
+            if (e != null) return e is "1" or "true" or "True" or "TRUE";
+            return bool.TryParse(c[key], out var cb) ? cb : fallback;
         }
+
         var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("security", out var sec) && sec.TryGetProperty("loopback_hosts", out var arr) && arr.ValueKind == JsonValueKind.Array)
-            foreach (var h in arr.EnumerateArray()) if (h.ValueKind == JsonValueKind.String) hosts.Add(h.GetString()!);
+        foreach (var h in (c["Server:LoopbackHosts"] ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) hosts.Add(h);
         if (hosts.Count == 0) { hosts.Add("127.0.0.1"); hosts.Add("localhost"); hosts.Add("::1"); hosts.Add("::ffff:127.0.0.1"); }
 
         return new AppConfig
         {
-            Host = Str("server", "host", "HOST") ?? "127.0.0.1",
-            Port = Int("server", "port", "PORT") ?? 5180,
-            Token = Str("server", "token", "DEVBOARD_TOKEN") ?? "",
-            DataDir = Str("data", "data_dir", "DEVBOARD_DATA_DIR") ?? "data",
-            LogLevel = Str("logging", "min_level", "DEVBOARD_LOG_LEVEL") ?? "Info",
-            LogDirectory = Str("logging", "directory", "DEVBOARD_LOG_DIR") ?? "logs",
-            NLogConfig = Str("logging", "nlog_config") ?? "nlog.config",
-            McpAllowRun = Bool("mcp", "allow_run", "DEVBOARD_MCP_ALLOW_RUN") ?? false,
-            McpHttpPath = Str("mcp", "http_path") ?? "/mcp",
-            McpStdio = Bool("mcp", "stdio", "DEVBOARD_MCP_STDIO") ?? false,
-            AiBaseUrl = Str("ai", "base_url", "DEVBOARD_AI_BASE_URL") ?? "",
-            AiApiKey = Str("ai", "api_key", "DEVBOARD_AI_API_KEY") ?? "",
-            AiModel = Str("ai", "model", "DEVBOARD_AI_MODEL") ?? "",
-            AiConfigFile = Str("ai", "config_file") ?? "config/ai-config.json",
-            AttachmentMaxMb = Int("security", "attachment_max_mb") ?? 50,
-            ScriptOutputMaxKb = Int("security", "script_output_max_kb") ?? 200,
-            ExecutionConcurrency = Int("execution", "concurrency") ?? 1,
-            QueueTimeoutSec = Int("execution", "queue_timeout_sec") ?? 1800,
+            SettingsFile = settingsFile,
+            Host = S("Server:Host", "HOST", "127.0.0.1"),
+            Port = I("Server:Port", "PORT", 5180),
+            Token = S("Server:Token", "DEVBOARD_TOKEN", ""),
             LoopbackHosts = hosts,
+            DataDir = S("Data:DataDir", "DEVBOARD_DATA_DIR", "data"),
+            ProjectDataDir = c["Data:ProjectDataDir"] is { Length: > 0 } ppd ? ppd : ".dev-board",
+            AttachmentMaxMb = I("Security:AttachmentMaxMb", "DEVBOARD_ATTACHMENT_MAX_MB", 50),
+            ScriptOutputMaxKb = I("Security:ScriptOutputMaxKb", "DEVBOARD_SCRIPT_OUTPUT_MAX_KB", 200),
+            ExecutionConcurrency = Math.Max(1, I("Execution:Concurrency", "DEVBOARD_RUN_CONCURRENCY", 1)),
+            QueueTimeoutSec = Math.Max(1, I("Execution:QueueTimeoutSec", "DEVBOARD_RUN_QUEUE_TIMEOUT", 1800)),
+            ScheduleTickMs = Math.Max(2000, I("Execution:ScheduleTickMs", "DEVBOARD_SCHED_TICK_MS", 20000)),
+            McpAllowRun = B("Mcp:AllowRun", "DEVBOARD_MCP_ALLOW_RUN", false),
+            McpHttpPath = c["Mcp:HttpPath"] is { Length: > 0 } hp ? hp : "/mcp",
+            McpStdio = B("Mcp:Stdio", "DEVBOARD_MCP_STDIO", false),
+            AiBaseUrl = S("AI:BaseUrl", "DEVBOARD_AI_BASE_URL", ""),
+            AiApiKey = S("AI:ApiKey", "DEVBOARD_AI_API_KEY", ""),
+            AiModel = S("AI:Model", "DEVBOARD_AI_MODEL", ""),
+            AiTimeoutSec = Math.Max(5, I("AI:TimeoutSec", "DEVBOARD_AI_TIMEOUT", 90)),
+            LogLevel = S("Logging:LogLevel", "DEVBOARD_LOG_LEVEL", "Info"),
+            LogDirectory = S("Logging:Directory", "DEVBOARD_LOG_DIR", "logs"),
+            NLogConfig = c["Logging:NLogConfig"] is { Length: > 0 } nc ? nc : "",
+            NLogJson = SerializeSection(c.GetSection("NLog")),
         };
     }
 
-    private static string? FindConfigFile(string baseDir)
+    /// <summary>把 IConfiguration 的 NLog 节手工序列化回 JSON（AOT 安全，不用反射序列化）。</summary>
+    private static string SerializeSection(IConfigurationSection section)
     {
-        foreach (var name in new[] { "dev-board.local.json", "config/dev-board.local.json", "config/dev-board.json", "dev-board.json" })
-        {
-            var p = Path.Combine(baseDir, name);
-            if (File.Exists(p)) return p;
-        }
-        return null;
+        var children = section.GetChildren().ToList();
+        return children.Count == 0 ? "" : WriteNode(children).Json;
     }
-
-    /// <summary>去掉 // 行注释（不误伤字符串内的 //）与 /* */ 块注释。</summary>
-    private static string StripJsonComments(string text)
+    private static (string Json, bool IsArray) WriteNode(List<IConfigurationSection> children)
     {
-        var sb = new StringBuilder(text.Length);
-        bool inString = false, escape = false, lineComment = false, blockComment = false;
-        for (int i = 0; i < text.Length; i++)
+        if (children.All(c => int.TryParse(c.Key, out _)))
+            return ("[" + string.Join(",", children.OrderBy(c => int.Parse(c.Key)).Select(c => WriteChild(c))) + "]", true);
+        return ("{" + string.Join(",", children.Select(c => Q(c.Key) + ":" + WriteChild(c))) + "}", false);
+    }
+    private static string WriteChild(IConfigurationSection c)
+    {
+        var kids = c.GetChildren().ToList();
+        if (kids.Count == 0) return Q(c.Value ?? "");
+        return WriteNode(kids).Json;
+    }
+    private static string Q(string v)
+    {
+        var sb = new System.Text.StringBuilder("\"");
+        foreach (var ch in v)
         {
-            char c = text[i], next = i + 1 < text.Length ? text[i + 1] : '\0';
-            if (lineComment) { if (c == '\n') { lineComment = false; sb.Append(c); } continue; }
-            if (blockComment) { if (c == '*' && next == '/') { blockComment = false; i++; } continue; }
-            if (inString)
+            switch (ch)
             {
-                sb.Append(c);
-                if (escape) escape = false;
-                else if (c == '\\') escape = true;
-                else if (c == '"') inString = false;
-                continue;
+                case '"': sb.Append("\\\""); break;
+                case '\\': sb.Append("\\\\"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                default: sb.Append(ch); break;
             }
-            if (c == '"') { inString = true; sb.Append(c); continue; }
-            if (c == '/' && next == '/') { lineComment = true; i++; continue; }
-            if (c == '/' && next == '*') { blockComment = true; i++; continue; }
-            sb.Append(c);
         }
+        sb.Append('"');
         return sb.ToString();
     }
 }
 
-/// <summary>ILogger + NLog 初始化：从 nlog.config 读取目标与格式，变量由 AppConfig 覆盖。</summary>
+/// <summary>ILogger + NLog 初始化：targets / rules 来自 appsettings.json 的 NLog 节（或可选外部 nlog.config），目录与级别来自 Logging 节。</summary>
 public static class AppLog
 {
+    /// <summary>把 appsettings.json 的 NLog 节（targets/rules/variables）转成 NLog XML。</summary>
+    private static string BuildNLogXml(string json)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var sb = new System.Text.StringBuilder("<nlog>");
+        if (root.TryGetProperty("targets", out var targets) && targets.ValueKind == System.Text.Json.JsonValueKind.Object)
+        {
+            sb.Append("<targets>");
+            foreach (var t in targets.EnumerateObject())
+            {
+                sb.Append($"<target name=\"{Esc(t.Name)}\"");
+                bool first = true;
+                if (t.Value.ValueKind == System.Text.Json.JsonValueKind.Object)
+                    foreach (var a in t.Value.EnumerateObject())
+                    {
+                        if (a.Name == "type") { sb.Append($" xsi:type=\"{Esc(a.Value.ToString())}\""); first = false; continue; }
+                        sb.Append($" {Esc(a.Name)}=\"{Esc(a.Value.ToString())}\"");
+                    }
+                if (first) sb.Append(" xsi:type=\"Console\"");
+                sb.Append(" />");
+            }
+            sb.Append("</targets>");
+        }
+        if (root.TryGetProperty("rules", out var rules) && rules.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            sb.Append("<rules>");
+            foreach (var r in rules.EnumerateArray())
+            {
+                if (r.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                sb.Append("<logger");
+                foreach (var a in r.EnumerateObject()) sb.Append($" {Esc(a.Name)}=\"{Esc(a.Value.ToString())}\"");
+                sb.Append(" />");
+            }
+            sb.Append("</rules>");
+        }
+        sb.Append("</nlog>");
+        return sb.ToString();
+    }
+    private static string Esc(string s) => System.Security.SecurityElement.Escape(s) ?? "";
+
     public static ILoggerFactory Configure(AppConfig cfg, string baseDir)
     {
-        var configPath = Path.Combine(baseDir, cfg.NLogConfig);
-        if (!File.Exists(configPath)) configPath = Path.Combine(AppContext.BaseDirectory, cfg.NLogConfig);
         var logDir = Path.IsPathRooted(cfg.LogDirectory) ? cfg.LogDirectory : Path.Combine(baseDir, cfg.LogDirectory);
         Directory.CreateDirectory(logDir);
 
-        var nlogXml = File.Exists(configPath) ? File.ReadAllText(configPath) : null;
-        if (nlogXml != null && Environment.GetEnvironmentVariable("DEVBOARD_NLOG_INTERNAL") == "1")
-            nlogXml = nlogXml.Replace("internalLogLevel=\"Off\"", $"internalLogLevel=\"Debug\" internalLogFile=\"{Path.Combine(logDir, "nlog-internal.log")}\"");
-        if (nlogXml != null)
+        // 优先：Logging:NLogConfig 指向的外部 nlog.config；其次：appsettings.json 的 NLog 节；最后：内置默认 Console+File
+        string? nlogXml = null;
+        if (!string.IsNullOrEmpty(cfg.NLogConfig))
         {
-            var tmp = Path.Combine(logDir, ".nlog-effective.config");
-            File.WriteAllText(tmp, nlogXml.Replace("autoReload=\"true\"", "autoReload=\"false\"")
-                .Replace("${var:logDirectory}", logDir).Replace("${var:minLevel}", cfg.LogLevel));
-            LogManager.Configuration = new NLog.Config.XmlLoggingConfiguration(tmp, LogManager.LogFactory);
+            var configPath = Path.Combine(baseDir, cfg.NLogConfig);
+            if (!File.Exists(configPath)) configPath = Path.Combine(AppContext.BaseDirectory, cfg.NLogConfig);
+            if (File.Exists(configPath)) nlogXml = File.ReadAllText(configPath);
         }
-        else
-            LogManager.Configuration = new NLog.Config.LoggingConfiguration();
+        if (nlogXml == null && !string.IsNullOrEmpty(cfg.NLogJson)) nlogXml = BuildNLogXml(cfg.NLogJson);
+        if (nlogXml == null)
+            nlogXml = $"<nlog autoReload=\"false\"><targets><target name=\"console\" xsi:type=\"Console\" layout=\"${{level:uppercase=true}}: ${{message}}\" /><target name=\"file\" xsi:type=\"File\" fileName=\"${{logDirectory}}/dev-board-${{shortdate}}.log\" layout=\"${{longdate}}|${{level:uppercase=true}}|${{logger}}|${{message}}\" encoding=\"utf-8\" archiveEvery=\"Day\" maxArchiveFiles=\"7\" createDirs=\"true\" /></targets><rules><logger name=\"*\" minLevel=\"${{minLevel}}\" writeTo=\"console,file\" /></rules></nlog>";
+        nlogXml = nlogXml.Replace("autoReload=\"true\"", "autoReload=\"false\"")
+            .Replace("${var:logDirectory}", logDir).Replace("${var:minLevel}", cfg.LogLevel)
+            .Replace("${logDirectory}", logDir).Replace("${minLevel}", cfg.LogLevel);
+        if (Environment.GetEnvironmentVariable("DEVBOARD_NLOG_INTERNAL") == "1")
+            nlogXml = nlogXml.Replace("internalLogLevel=\"Off\"", $"internalLogLevel=\"Debug\" internalLogFile=\"{Path.Combine(logDir, "nlog-internal.log")}\"");
+        var tmp = Path.Combine(logDir, ".nlog-effective.config");
+        File.WriteAllText(tmp, nlogXml.Replace("<nlog ", "<nlog xmlns=\"http://www.nlog-project.org/schemas/NLog.xsd\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" internalLogLevel=\"Off\" throwExceptions=\"false\" "));
+        LogManager.Configuration = new NLog.Config.XmlLoggingConfiguration(tmp, LogManager.LogFactory);
 
         LogManager.Configuration.Variables["logDirectory"] = logDir;
         LogManager.Configuration.Variables["minLevel"] = cfg.LogLevel;
-        // 变量在首次日志写入时解析，先触发一次配置生效以便 ${var:...} 从变量表取值
         LogManager.ReconfigExistingLoggers();
 
         var minMsLog = cfg.LogLevel.ToLowerInvariant() switch

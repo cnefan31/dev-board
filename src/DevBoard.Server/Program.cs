@@ -20,7 +20,9 @@ public static class Program
 
     public static async Task Main(string[] args)
     {
-        var baseDir = AppContext.BaseDirectory;
+        // 配置根目录：优先当前工作目录（含 appsettings.json 时，dotnet run 与发布产物都可直接读仓库根 appsettings.json），否则程序目录
+        var cwd = Directory.GetCurrentDirectory();
+        var baseDir = File.Exists(Path.Combine(cwd, "appsettings.json")) ? cwd : AppContext.BaseDirectory;
         var cfg = AppConfig.Load(baseDir);
         using var loggerFactory = AppLog.Configure(cfg, baseDir);
         var logger = loggerFactory.CreateLogger("DevBoard");
@@ -33,8 +35,8 @@ public static class Program
         var token = cfg.Token;
         if (!cfg.LoopbackHosts.Contains(host) && string.IsNullOrEmpty(token))
         {
-            logger.LogCritical("拒绝启动：HOST={Host} 非本机地址时必须设置 DEVBOARD_TOKEN 环境变量或 config/dev-board.json 的 server.token", host);
-            Console.Error.WriteLine("[dev-board] 拒绝启动：HOST 非本机地址时必须设置 DEVBOARD_TOKEN 环境变量（读写均需令牌鉴权）。");
+            logger.LogCritical("拒绝启动：Host={Host} 非本机地址时必须在 appsettings.json 的 Server.Token（或环境变量 DEVBOARD_TOKEN）配置访问令牌", host);
+            Console.Error.WriteLine("[dev-board] 拒绝启动：Server.Host 非本机地址时必须在 appsettings.json 的 Server.Token（或环境变量 DEVBOARD_TOKEN）配置访问令牌（读写均需令牌鉴权）。");
             Environment.Exit(1);
         }
 
@@ -53,6 +55,10 @@ public static class Program
         using var ws = new Workspace(cfg.DataDir);
         var mgr = new Manager(ws, loggerFactory.CreateLogger("DevBoard.Manager"));
         mgr.ReconcileRunningRuns();
+        Manager.StartScheduleTick(mgr, cfg.ScheduleTickMs);
+        Manager.OutputMaxKb = cfg.ScriptOutputMaxKb;
+        Manager.RunConcurrency = cfg.ExecutionConcurrency;
+        Workspace.ProjectDataDirName = cfg.ProjectDataDir;
         logger.LogInformation("项目注册表 {Registry}，已登记 {Count} 个项目", Path.Combine(ws.DataDir, "registry.db"), (int)ws.Projects.Count());
 
         await using var server = new NanoWebServer();
