@@ -96,6 +96,10 @@ check("bug manual verify", v["bug"]["status"]=="closed" and v["run"]["kind"]=="m
 # doc write-back
 d=req("POST","/api/docs",{"project_id":pid,"title":"补充规范","category":"规范","path":"docs/auto-test/补充规范.md","content":"# 补充规范\n\n内容"})["data"]
 check("create doc", os.path.exists(os.path.join(PROJ,d["path"])))
+# 分类默认落盘目录须与上游 defaultDocRelPath 一致
+for cat, expect in [("规范","docs/auto-test/"),("决策","docs/decisions/"),("设计","docs/design/"),("评审报告","docs/reviews/"),("资产目录","docs/assets_catalog/"),("测试报告","reports/")]:
+    d2 = req("POST","/api/docs",{"project_id":pid,"title":"目录校验"+cat,"category":cat,"content":"# 目录校验\n"})["data"]
+    check("doc 分类落盘 "+cat, d2["path"].startswith(expect) and os.path.exists(os.path.join(PROJ,d2["path"])), d2["path"])
 
 # approval queue
 ap=req("POST","/api/approvals",{"project_id":pid,"entity":"script","action":"update","target_id":sc["id"],"payload":{"description":"新说明"},"reason":"测试"})["data"]

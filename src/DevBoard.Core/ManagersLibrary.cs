@@ -40,8 +40,28 @@ public sealed partial class Manager
 
     private static string SafeFileName(string s)
     {
-        var clean = Regex.Replace(s ?? "", @"[\\/:*?""<>|\r\n]+", "_").Trim();
+        var bad = new HashSet<char> { '<', '>', ':', (char)34, '/', '\\', '|', '?', '*' };
+        var clean = new string((s ?? "").Select(c => bad.Contains(c) || c < 0x20 ? '_' : c).ToArray());
+        clean = Regex.Replace(clean, @"\s+", "").TrimEnd('.', ' ');
         return clean.Length > 80 ? clean[..80] : clean;
+    }
+
+    /// <summary>与上游 libraryWrite.defaultDocRelPath 一致：按分类选择收录目录。</summary>
+    private static string DefaultDocRelPath(string category, string title)
+    {
+        var baseName = SafeFileName(title.Length > 0 ? title : "未命名文档");
+        if (baseName.Length == 0) baseName = "未命名文档";
+        var dir = category switch
+        {
+            "决策" => "docs/decisions",
+            "设计" => "docs/design",
+            "评审报告" => "docs/reviews",
+            "资产目录" => "docs/assets_catalog",
+            "测试报告" => "reports",
+            "规范" => "docs/auto-test",
+            _ => "docs",
+        };
+        return $"{dir}/{baseName}.md";
     }
 
     private static string SyncFirstH1(string content, string title)
@@ -130,9 +150,8 @@ public sealed partial class Manager
         else
         {
             var m = Regex.Match(rawContent, @"^#\s+(.+)$", RegexOptions.Multiline);
-            var t = SafeFileName(titleIn.Length > 0 ? titleIn : m.Success ? m.Groups[1].Value.Trim() : "文档");
-            var sub = category switch { "规范" => "docs", "决策" => "docs/decisions", "设计" => "docs/design", "评审报告" => "docs/reviews", _ => "docs" };
-            rel = $"{sub}/{t}.md";
+            var t = titleIn.Length > 0 ? titleIn : m.Success ? m.Groups[1].Value.Trim() : "未命名文档";
+            rel = DefaultDocRelPath(category, t);
         }
         var abs = System.IO.Path.GetFullPath(System.IO.Path.Combine(entry.Project.Path, rel));
         var root = System.IO.Path.GetFullPath(entry.Project.Path);
