@@ -104,6 +104,8 @@ jobs:
           OUT="artifacts/aot/${{ matrix.rid }}"
           test -f "$OUT/${{ matrix.exe }}" || { echo "::error::缺少 ${{ matrix.exe }}"; exit 1; }
           test -f "$OUT/wwwroot/index.html" || { echo "::error::缺少 wwwroot/index.html"; exit 1; }
+          test -f "$OUT/nlog.config" || { echo "::error::缺少 nlog.config"; exit 1; }
+          test -f "$OUT/config/dev-board.json" || { echo "::error::缺少 config/dev-board.json"; exit 1; }
           ls -lh "$OUT"
           # 清理 NativeAOT 在 macOS 生成的 dSYM 与可能残留的 pdb，保证发布产物干净
           rm -rf "$OUT"/*.pdb "$OUT"/*.dSYM
@@ -117,15 +119,15 @@ jobs:
         shell: bash
         run: |
           OUT="artifacts/aot/${{ matrix.rid }}"
-          # 只打包原生二进制与静态前端，排除 pdb / dSYM / .DS_Store 等调试与元数据文件
-          tar -czf "${{ matrix.archive }}" -C "$OUT" "${{ matrix.exe }}" wwwroot
+          # 只打包原生二进制、静态前端、nlog.config 与 config 默认配置，排除 pdb / dSYM 等调试符号
+          tar -czf "${{ matrix.archive }}" -C "$OUT" "${{ matrix.exe }}" wwwroot nlog.config config
 
       - name: 打包 zip（Windows）
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $out = "artifacts/aot/${{ matrix.rid }}"
-          $items = @("$out/${{ matrix.exe }}", "$out/wwwroot")
+          $items = @("$out/${{ matrix.exe }}", "$out/wwwroot", "$out/nlog.config", "$out/config")
           Compress-Archive -Path $items -DestinationPath "${{ matrix.archive }}" -Force
 
       - uses: actions/upload-artifact@v4

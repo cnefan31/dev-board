@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.Text;
 using System.Text.Json;
 using DevBoard.Core;
@@ -20,7 +21,7 @@ public static class ApiRoutes
         ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
     };
 
-    public static void Map(NanoWebServer server, Manager m, Workspace ws, string token)
+    public static void Map(NanoWebServer server, Manager m, Workspace ws, AppConfig cfg, ILogger logger)
     {
         // 把查询参数合并进请求体（GET 列表接口统一用 JSON 查询）
         JsonElement Body(NanoRequest req)
@@ -168,7 +169,7 @@ public static class ApiRoutes
         // ─── attachments ───
         GetQ("/api/attachments", q => m.ListAttachments(q));
         Del("/api/attachments/*", (id, body) => m.DeleteAttachment(id, JsonUtil.GetStr(body, "project_id")).ToResponse());
-        server.MapPost("/api/attachments", (req, res) => UploadAttachment(req, res, m));
+        server.MapPost("/api/attachments", (req, res) => UploadAttachment(req, res, m, cfg));
         server.MapGet("/api/attachments/*/file", (req, res) => ServeAttachment(req, res, m, download: false));
         server.MapGet("/api/attachments/*/download", (req, res) => ServeAttachment(req, res, m, download: true));
 
@@ -225,7 +226,7 @@ public static class ApiRoutes
         Post2("/api/approvals/*/decide", (id, body) => m.DecideApproval(id, QueryHelper.Bool(body, "approved") == true, JsonUtil.GetStr(body, "project_id")).ToResponse());
 
         // ─── AI ───
-        MapAi(server, m, Send);
+        MapAi(server, m, Send, cfg, logger);
 
         // /api 未匹配统一 JSON 404
         server.Map("/api/*", (_, res) => Send(res, Error("接口不存在"), 404));
@@ -258,7 +259,7 @@ public static class ApiRoutes
         return m.RunScript(scriptId, JsonUtil.ToElement(JsonUtil.Stringify(opts))).ToResponse();
     }
 
-    private static async Task UploadAttachment(NanoRequest req, NanoResponse res, Manager m)
+    private static async Task UploadAttachment(NanoRequest req, NanoResponse res, Manager m, AppConfig cfg)
     {
         try
         {
@@ -308,9 +309,9 @@ public static class ApiRoutes
                 await res.WriteJsonAsync(JsonUtil.Stringify(Error($"不允许上传该类型文件（{ext}），仅支持图片/文档/压缩包", "file")), 400);
                 return;
             }
-            if (fileBytes.Length > 50 * 1024 * 1024)
+            if (fileBytes.Length > cfg.AttachmentMaxMb * 1024 * 1024)
             {
-                await res.WriteJsonAsync(JsonUtil.Stringify(Error("文件超过 50MB 上限", "file")), 400);
+                await res.WriteJsonAsync(JsonUtil.Stringify(Error($"文件超过 {cfg.AttachmentMaxMb}MB 上限", "file")), 400);
                 return;
             }
             if (string.IsNullOrEmpty(ownerType) || string.IsNullOrEmpty(ownerId))
@@ -373,9 +374,9 @@ public static class ApiRoutes
         await res.SendFileAsync(r.Data.Path, download, req);
     }
 
-    private static void MapAi(NanoWebServer server, Manager m, Func<NanoResponse, object, int, Task> send)
+    private static void MapAi(NanoWebServer server, Manager m, Func<NanoResponse, object, int, Task> send, AppConfig cfg, ILogger logger)
     {
-        var cfgPath = Path.Combine(AppContext.BaseDirectory, "config", "ai-config.json");
+        var cfgPath = Path.IsPathRooted(cfg.AiConfigFile) ? cfg.AiConfigFile : Path.Combine(AppContext.BaseDirectory, cfg.AiConfigFile);
         AiConfig Load() => File.Exists(cfgPath)
             ? ParseAiConfig(File.ReadAllText(cfgPath))
             : new AiConfig();
@@ -438,9 +439,9 @@ public static class ApiRoutes
         {
             if (!Configured()) return Error("AI 未配置：请在「AI 设置」页配置模型，或设置 DEVBOARD_AI_BASE_URL / DEVBOARD_AI_API_KEY / DEVBOARD_AI_MODEL", "ai");
             var a = Active()!;
-            var baseUrl = string.IsNullOrEmpty(a.BaseUrl) ? Environment.GetEnvironmentVariable("DEVBOARD_AI_BASE_URL") ?? "" : a.BaseUrl;
-            var apiKey = string.IsNullOrEmpty(a.ApiKey) ? Environment.GetEnvironmentVariable("DEVBOARD_AI_API_KEY") ?? "" : a.ApiKey;
-            var model = string.IsNullOrEmpty(a.Model) ? Environment.GetEnvironmentVariable("DEVBOARD_AI_MODEL") ?? "" : a.Model;
+            var baseUrl = string.IsNullOrEmpty(a.BaseUrl) ? cfg.AiBaseUrl : a.BaseUrl;
+            var apiKey = string.IsNullOrEmpty(a.ApiKey) ? cfg.AiApiKey : a.ApiKey;
+            var model = string.IsNullOrEmpty(a.Model) ? cfg.AiModel : a.Model;
             var url = baseUrl.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase) ? baseUrl
                 : baseUrl.TrimEnd('/') + (baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? "/chat/completions" : "/chat/completions");
             var payload = JsonUtil.Stringify(new Dictionary<string, object>
@@ -467,7 +468,7 @@ public static class ApiRoutes
                 if (match.Success) return new Dictionary<string, object> { ["success"] = true, ["data"] = JsonDocument.Parse(match.Value).RootElement.Clone() };
                 return new Dictionary<string, object> { ["success"] = true, ["data"] = new Dictionary<string, object> { ["intent"] = "chat", ["response"] = content, ["ready"] = false } };
             }
-            catch (Exception ex) { return Error($"AI 请求失败：{ex.Message}", "ai"); }
+            catch (Exception ex) { logger.LogError(ex, "AI 请求失败：{Model}", model); return Error($"AI 请求失败：{ex.Message}", "ai"); }
         }
 
         server.MapPost("/api/ai/extract", async (req, res) =>
@@ -481,6 +482,7 @@ public static class ApiRoutes
             var system = $"你是 dev-board 的 {entity} 结构化录入助手。先判断 intent（chat 提问 / intake 录入），信息不足时一次只问一个缺失字段，足够时输出 ready=true 与完整字段。字段：{JsonUtil.Stringify(schema)}";
             var result = await CallAi(system, text);
             var ok = result is Dictionary<string, object> d && d.GetValueOrDefault("success") is true;
+            logger.LogInformation("AI extract：实体 {Entity}，成功 {Ok}", entity, ok);
             await send(res, result, ok ? 200 : 502);
         });
         server.MapPost("/api/ai/opinion", async (req, res) =>

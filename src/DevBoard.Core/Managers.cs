@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DevBoard.Core.Entities;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using PicoDB;
 
 namespace DevBoard.Core;
@@ -11,7 +13,12 @@ namespace DevBoard.Core;
 public sealed partial class Manager
 {
     public Workspace Ws { get; }
-    public Manager(Workspace ws) { Ws = ws; }
+    public ILogger Log { get; }
+    public Manager(Workspace ws, ILogger? logger = null)
+    {
+        Ws = ws;
+        Log = logger ?? NullLogger.Instance;
+    }
 
     // ─── 通用定位 ───
     private static JsonElement B(object? o) => o is JsonElement el ? el : JsonUtil.ToElement(JsonUtil.Stringify(o ?? new Dictionary<string, object>()));
@@ -609,6 +616,7 @@ public sealed partial class Manager
             CreatedAt = now, UpdatedAt = now, ClientRequestId = crid,
         };
         entry.Bugs.Insert(b);
+        Log.LogInformation("创建 Bug {BugId}（{Title}）项目 {ProjectId}", id, b.Title, entry.Project.Id);
         return Result<Dictionary<string, object>>.OkResult(SerializeBug(entry.Bugs.FindById(id)!, entry));
     }
 
@@ -634,6 +642,7 @@ public sealed partial class Manager
             return Result<Dictionary<string, object>>.Fail("plan_id", "status 为 transferred 时 plan_id 必填");
         existing.UpdatedAt = JsonUtil.Now();
         entry.Bugs.Update(existing);
+        Log.LogInformation("更新 Bug {BugId} 状态={Status}", id, existing.Status);
         return Result<Dictionary<string, object>>.OkResult(SerializeBug(entry.Bugs.FindById(id)!, entry));
     }
 
@@ -682,6 +691,7 @@ public sealed partial class Manager
         foreach (var tr in entry.TestRuns.Find(Query.Eq("BugId", id)).ToList()) entry.TestRuns.Delete(tr.Id);
         foreach (var a in atts) { entry.Attachments.Delete(a.Id); TryDeleteFile(a.Path); }
         entry.Bugs.Delete(id);
+        Log.LogWarning("删除 Bug {BugId}（连带附件 {Attachments} 个）", id, atts.Count);
         return Result<Dictionary<string, object>>.OkResult(new Dictionary<string, object> { ["deleted"] = true });
     }
 

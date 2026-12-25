@@ -120,7 +120,7 @@ public static class McpTools
             SOpt("\"script_id\":{\"type\":\"string\"},\"params\":{\"type\":\"object\"},\"bug_id\":{\"type\":\"string\"},\"plan_id\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"confirm\":{\"type\":\"boolean\"},\"confirm_note\":{\"type\":\"string\"},\"profile\":{\"type\":\"string\"},\"idempotency_key\":{\"type\":\"string\"}"),
             a =>
             {
-                if (Environment.GetEnvironmentVariable("DEVBOARD_MCP_ALLOW_RUN") != "1" && QueryHelper.Bool(a, "confirm") != true)
+                if (!Program.McpAllowRun && QueryHelper.Bool(a, "confirm") != true)
                     return FailErr([new FieldError("confirm", "MCP 执行脚本需要显式传 confirm=true（或设置 DEVBOARD_MCP_ALLOW_RUN=1）")]);
                 return _mgr.RunScript(Str(a, "script_id") ?? "", a).ToResponse();
             }, false, true);

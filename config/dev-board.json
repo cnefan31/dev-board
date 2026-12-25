@@ -1,0 +1,92 @@
+{
+  // ============================================================
+  // dev-board 默认配置文件（JSONC：支持 // 注释与末尾逗号）
+  // 优先级：环境变量 > 本文件 > 内置默认值
+  // 复制本文件为 dev-board.local.json 可覆盖而不改模板，或直接改本文件。
+  // 所有敏感项都给出占位符并默认注释掉，取消注释填入真实值即可生效。
+  // ============================================================
+
+  "server": {
+    // 监听地址，默认 127.0.0.1（仅本机）。设为 0.0.0.0 时必须同时设置 token
+    // 环境变量：HOST
+    "host": "127.0.0.1",
+
+    // 监听端口，默认 5180；REST / 静态前端 / MCP Streamable HTTP /mcp 共用
+    // 环境变量：PORT
+    "port": 5180,
+
+    // 访问令牌；留空表示不启用鉴权（仅允许本机访问）
+    // 环境变量：DEVBOARD_TOKEN
+    // "token": "<填入随机长令牌，例如 openssl rand -hex 32>",
+    "token": ""
+  },
+
+  "data": {
+    // 项目登记表目录（registry.db），默认 ./data；可用绝对路径
+    // 环境变量：DEVBOARD_DATA_DIR
+    "data_dir": "data",
+
+    // 每个项目内的数据目录名，默认 .dev-board（<项目路径>/.dev-board/dev-board.db）
+    "project_data_dir": ".dev-board"
+  },
+
+  "logging": {
+    // 最低日志级别：Trace | Debug | Info | Warn | Error | Fatal
+    // 环境变量：DEVBOARD_LOG_LEVEL
+    "min_level": "Info",
+
+    // 日志目录，默认 ./logs（相对程序目录）；文件按天滚动，保留 7 天
+    // 环境变量：DEVBOARD_LOG_DIR
+    "directory": "logs",
+
+    // 详细 NLog 目标与格式见 nlog.config（与程序同目录）
+    "nlog_config": "nlog.config"
+  },
+
+  "mcp": {
+    // 是否允许 MCP 的 run_script 直接起进程（默认需显式 confirm=true）
+    // 环境变量：DEVBOARD_MCP_ALLOW_RUN=1
+    "allow_run": false,
+
+    // Streamable HTTP 端点路径
+    "http_path": "/mcp",
+
+    // 是否在 HTTP 启动时同时启动 stdio 传输（一般不用；纯 stdio 请用 --stdio 启动）
+    // 环境变量：DEVBOARD_MCP_STDIO=1
+    "stdio": false
+  },
+
+  "ai": {
+    // OpenAI 兼容 chat completions 回退配置；界面「AI 设置」中的模型优先
+    // 环境变量：DEVBOARD_AI_BASE_URL / DEVBOARD_AI_API_KEY / DEVBOARD_AI_MODEL
+    "base_url": "",
+    "api_key": "",
+    "model": "",
+
+    // 模型配置文件位置（由界面「AI 设置」写出）
+    "config_file": "config/ai-config.json"
+  },
+
+  "security": {
+    // 允许的本机 Host 头（无令牌时阻止 DNS 重绑定）
+    "loopback_hosts": ["127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1"],
+
+    // 附件上传最大 MB，默认 50
+    "attachment_max_mb": 50,
+
+    // 脚本输出保存上限 KB，默认 200
+    "script_output_max_kb": 200
+  },
+
+  "execution": {
+    // 同项目脚本并发数，默认 1（门禁互斥）
+    "concurrency": 1,
+
+    // 排队超时秒数，默认 1800
+    "queue_timeout_sec": 1800
+  }
+
+  // ── 示例：取消注释以启用自定义配置 ──
+  // "server": { "host": "0.0.0.0", "port": 5180, "token": "<你的随机令牌>" },
+  // "ai": { "base_url": "https://api.openai.com/v1", "api_key": "<你的 API Key>", "model": "gpt-4o-mini" }
+}

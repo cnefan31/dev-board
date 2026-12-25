@@ -83,6 +83,34 @@ PORT=5183 DEVBOARD_DATA_DIR=/tmp/data ./artifacts/aot/server/dev-board
 { "mcpServers": { "dev-board": { "url": "http://127.0.0.1:5180/mcp" } } }
 ```
 
+## 日志（ILogger + NLog）
+
+- 服务通过 `Microsoft.Extensions.Logging.ILogger` 写日志，底层由 **NLog**（`NLog.Extensions.Logging` 6.3.0）驱动；NLog 目标/格式在根目录 **`nlog.config`** 中配置，随发布产物一起分发。
+- 默认双路输出：**控制台**（`LEVEL: message`）+ **文件**（`<日志目录>/dev-board-<日期>.log`，`长日期|级别|Logger|消息`，按天滚动保留 7 天）。
+- 日志级别由 `config/dev-board.json` 的 `logging.min_level` 或环境变量 `DEVBOARD_LOG_LEVEL` 控制（Trace/Debug/Info/Warn/Error/Fatal）；日志目录由 `logging.directory` / `DEVBOARD_LOG_DIR` 控制。
+- 已覆盖：启动/停止生命周期、配置解析、HTTP 访问日志（NanoHttp `AccessLog`，排除 `/api/health`、不记查询串、≥1s 慢请求 Warn）、鉴权失败、非本机 Host 拒绝、未捕获异常（含堆栈）、Bug/脚本增删改、脚本执行开始/结束/排队/门禁跳过、AI 调用失败。
+- 修改 `nlog.config` 重启后生效；可自行增加 target（如 `Network`、`Mail`）或调整 `rules`。
+
+## 配置文件（config/dev-board.json）
+
+仓库提供带注释的 JSONC 默认配置（支持 `//` 注释与末尾逗号），**优先级：环境变量 > config/dev-board.json > 内置默认值**。
+
+| 节 | 键 | 默认 | 说明 / 环境变量 |
+|---|---|---|---|
+| server | host | `127.0.0.1` | 监听地址；非回环必须配 token（`HOST`） |
+| server | port | `5180` | 端口（`PORT`） |
+| server | token | 空 | 访问令牌，占位符已注释（`DEVBOARD_TOKEN`） |
+| data | data_dir | `data` | 注册表目录（`DEVBOARD_DATA_DIR`） |
+| logging | min_level | `Info` | 最低日志级别（`DEVBOARD_LOG_LEVEL`） |
+| logging | directory | `logs` | 日志目录（`DEVBOARD_LOG_DIR`） |
+| logging | nlog_config | `nlog.config` | NLog 配置文件 |
+| mcp | allow_run | `false` | 是否允许 MCP 直接跑脚本（`DEVBOARD_MCP_ALLOW_RUN`） |
+| ai | base_url / api_key / model | 空 | OpenAI 兼容回退（`DEVBOARD_AI_*`），界面「AI 设置」优先 |
+| security | attachment_max_mb | `50` | 附件上传上限 |
+| execution | concurrency / queue_timeout_sec | `1` / `1800` | 门禁互斥并发与排队超时 |
+
+需要本地覆盖时，复制 `config/dev-board.json` 为 `config/dev-board.local.json` 修改，或在环境变量中给出同义值。
+
 ## 安全
 
 - 默认仅监听 `127.0.0.1:5180`；若把 `HOST` 设为非本机地址（如 `0.0.0.0`），**必须**同时设置 `DEVBOARD_TOKEN`，否则拒绝启动。
@@ -165,4 +193,5 @@ dev-board/
 ```bash
 python3 tests/e2e.py
 python3 tests/frontend_check.py
+python3 tests/logging_check.py
 ```

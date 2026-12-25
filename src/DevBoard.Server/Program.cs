@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -10,6 +11,8 @@ namespace DevBoard.Server;
 
 public static class Program
 {
+    public static bool McpAllowRun;
+
     public static readonly HashSet<string> LoopbackHosts = new(StringComparer.OrdinalIgnoreCase)
     {
         "127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1",
@@ -17,11 +20,20 @@ public static class Program
 
     public static async Task Main(string[] args)
     {
-        var port = int.TryParse(Environment.GetEnvironmentVariable("PORT"), out var p) ? p : 5180;
-        var host = Environment.GetEnvironmentVariable("HOST") ?? "127.0.0.1";
-        var token = Environment.GetEnvironmentVariable("DEVBOARD_TOKEN") ?? "";
-        if (!LoopbackHosts.Contains(host) && string.IsNullOrEmpty(token))
+        var baseDir = AppContext.BaseDirectory;
+        var cfg = AppConfig.Load(baseDir);
+        using var loggerFactory = AppLog.Configure(cfg, baseDir);
+        var logger = loggerFactory.CreateLogger("DevBoard");
+        var nanoLogger = loggerFactory.CreateLogger("NanoHttp");
+        logger.LogInformation("dev-board 启动中：配置来自 {BaseDir}，日志级别 {LogLevel}，日志目录 {LogDir}", baseDir, cfg.LogLevel, cfg.LogDirectory);
+
+        McpAllowRun = cfg.McpAllowRun;
+        var port = cfg.Port;
+        var host = cfg.Host;
+        var token = cfg.Token;
+        if (!cfg.LoopbackHosts.Contains(host) && string.IsNullOrEmpty(token))
         {
+            logger.LogCritical("拒绝启动：HOST={Host} 非本机地址时必须设置 DEVBOARD_TOKEN 环境变量或 config/dev-board.json 的 server.token", host);
             Console.Error.WriteLine("[dev-board] 拒绝启动：HOST 非本机地址时必须设置 DEVBOARD_TOKEN 环境变量（读写均需令牌鉴权）。");
             Environment.Exit(1);
         }
@@ -29,26 +41,37 @@ public static class Program
         // --stdio：同一个应用以纯 MCP stdio 模式启动（供 Claude Desktop / Cursor 配置），不监听 HTTP
         if (args.Contains("--stdio"))
         {
-            using var stdioWs = new Workspace();
-            var stdioMgr = new Manager(stdioWs);
+            using var stdioWs = new Workspace(cfg.DataDir);
+            var stdioMgr = new Manager(stdioWs, loggerFactory.CreateLogger("DevBoard.Manager"));
             stdioMgr.ReconcileRunningRuns();
+            logger.LogInformation("以 MCP stdio 模式启动，项目注册表 {DataDir}", stdioWs.DataDir);
             await new McpStdioTransport(McpTools.Build(stdioMgr, stdioWs)).RunAsync();
+            logger.LogInformation("MCP stdio 传输已结束");
             return;
         }
 
-        using var ws = new Workspace();
-        var mgr = new Manager(ws);
+        using var ws = new Workspace(cfg.DataDir);
+        var mgr = new Manager(ws, loggerFactory.CreateLogger("DevBoard.Manager"));
         mgr.ReconcileRunningRuns();
+        logger.LogInformation("项目注册表 {Registry}，已登记 {Count} 个项目", Path.Combine(ws.DataDir, "registry.db"), (int)ws.Projects.Count());
 
         await using var server = new NanoWebServer();
-        server.AccessLog.Enabled = false;
+        server.Logger = nanoLogger;
+        // NanoHttp 访问日志：走同一个 ILogger（NLog console+file），排除 /api/health，不记录查询串
+        server.AccessLog.Enabled = true;
+        server.AccessLog.IncludeQueryString = false;
+        server.AccessLog.SlowRequestThreshold = TimeSpan.FromSeconds(1);
         server.UseCors();
 
         // MCP 与 REST 共用同一个 Manager / Workspace / 校验层：stdio 与 Streamable HTTP 双传输
         var mcp = McpTools.Build(mgr, ws);
-        if (Environment.GetEnvironmentVariable("DEVBOARD_MCP_STDIO") == "1")
+        if (cfg.McpStdio)
+        {
             _ = new McpStdioTransport(mcp).RunAsync();
-        new McpHttpTransport(mcp, new McpHttpOptions { Path = "/mcp" }).Map(server);
+            logger.LogInformation("MCP stdio 传输已同时启用");
+        }
+        new McpHttpTransport(mcp, new McpHttpOptions { Path = cfg.McpHttpPath }).Map(server);
+        logger.LogInformation("MCP 47 工具已挂载至 {Path}", cfg.McpHttpPath);
 
         var wwwroot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
         if (!Directory.Exists(wwwroot)) wwwroot = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
@@ -60,6 +83,7 @@ public static class Program
             var reqHost = (req.Headers["Host"] ?? "").Split(':')[0].Trim();
             if (!string.IsNullOrEmpty(reqHost) && !LoopbackHosts.Contains(reqHost) && string.IsNullOrEmpty(token))
             {
+                logger.LogWarning("拒绝非本机 Host 头：{Host}（远端 {Remote}）", reqHost, req.RemoteEndPoint);
                 await res.WriteJsonAsync(JsonUtil.Stringify(new Dictionary<string, object> { ["success"] = false, ["message"] = "非本机 Host 头被拒绝：本服务仅允许本机访问" }), 403);
                 return false;
             }
@@ -72,6 +96,7 @@ public static class Program
                 var cookieToken = ExtractCookie(req.Headers["Cookie"], "devboard_token");
                 if (!FixedTimeEqualsAny(bearer, queryToken, cookieToken, token))
                 {
+                    logger.LogWarning("鉴权失败：{Method} {Path}（远端 {Remote}）", req.Method, req.Path, req.RemoteEndPoint);
                     await res.WriteJsonAsync(JsonUtil.Stringify(new Dictionary<string, object> { ["success"] = false, ["message"] = "需要有效的访问令牌（Authorization: Bearer <token>）" }), 401);
                     return false;
                 }
@@ -81,14 +106,15 @@ public static class Program
             return true;
         });
 
-        server.OnUnhandledException((ex, req) => Console.Error.WriteLine($"[server error] {req.Method} {req.Path}: {ex}"));
-        ApiRoutes.Map(server, mgr, ws, token);
+        server.OnUnhandledException((ex, req) => logger.LogError(ex, "未捕获异常：{Method} {Path}", req.Method, req.Path));
+        ApiRoutes.Map(server, mgr, ws, cfg, logger);
 
         using var shutdown = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, e) =>
         {
             e.Cancel = true;
             Console.WriteLine("\n[dev-board] 收到 Ctrl+C，正在停止服务…");
+            logger.LogInformation("收到关闭信号");
             try { shutdown.Cancel(); } catch (ObjectDisposedException) { }
         };
         Console.CancelKeyPress += onCancel;
@@ -99,14 +125,14 @@ public static class Program
 
         server.Listen(host, port);
         await server.StartAsync();
-        Console.WriteLine($"dev-board (REST + MCP /mcp + stdio + NanoHttp + PicoDB) listening on http://{host}:{port}");
+        logger.LogInformation("dev-board (REST + MCP {McpPath} + NanoHttp + PicoDB) 已监听 http://{Host}:{Port}", cfg.McpHttpPath, host, port);
 
         try { await Task.Delay(Timeout.Infinite, shutdown.Token); }
         catch (OperationCanceledException) { }
         finally
         {
             Console.CancelKeyPress -= onCancel;
-            Console.WriteLine("[dev-board] 服务已停止");
+            logger.LogInformation("dev-board 服务已停止");
         }
     }
 

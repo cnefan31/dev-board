@@ -9,11 +9,14 @@
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="NLog.Extensions.Logging" Version="6.3.0" />
     <ProjectReference Include="../DevBoard.Core/DevBoard.Core.csproj" />
     <PackageReference Include="NanoHttp.Server" Version="1.4.3" />
     <PackageReference Include="NanoHttp.Mcp" Version="1.4.3" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="wwwroot/**/*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../nlog.config" Link="nlog.config" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../config/**/*" Link="config/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

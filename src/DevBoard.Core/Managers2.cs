@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DevBoard.Core.Entities;
+using Microsoft.Extensions.Logging;
 using PicoDB;
 
 namespace DevBoard.Core;
@@ -312,6 +313,7 @@ public sealed partial class Manager
                         ScriptSnapshot = JsonUtil.Stringify(new Dictionary<string, object> { ["id"] = script.Id, ["name"] = script.Name, ["command"] = script.Command, ["params"] = parameters, ["timeout"] = script.Timeout }),
                     };
                     entry.TestRuns.Insert(skipped);
+                    Log.LogWarning("门禁互斥：脚本 {ScriptId} 已有执行 {BusyId}，本次跳过 {SkippedId}", scriptId, b.Id, skipped.Id);
                     return Result<Dictionary<string, object>>.OkResult(SerializeRun(skipped));
                 }
                 // mode == wait: 同一脚本已在跑/排队时按门禁互斥直接跳过，不再重复入队
@@ -352,6 +354,8 @@ public sealed partial class Manager
             queuePosition = busyCount + 1;
         }
         var result = SerializeRun(entry.TestRuns.FindById(run.Id)!);
+        if (queuedNow) Log.LogInformation("脚本 {ScriptId} 进入排队：{RunId}（第 {Pos} 位）", scriptId, run.Id, queuePosition);
+        else Log.LogInformation("开始执行脚本 {ScriptId}：{RunId}（$ {Command}）", scriptId, run.Id, script.Command);
         if (queuedNow)
         {
             result["queue_position"] = queuePosition;
@@ -457,6 +461,7 @@ public sealed partial class Manager
         run.DurationMs = (int)(DateTime.UtcNow - start).TotalMilliseconds;
         run.FinishedAt = JsonUtil.Now();
         entry.TestRuns.Update(run);
+        Log.LogInformation("脚本 {ScriptId} 执行结束：{RunId} 状态={Status} 退出码={ExitCode} 耗时 {Duration}ms", script.ScriptNameForLog(script.Id), run.Id, run.Status, exitCode, run.DurationMs);
         if (!string.IsNullOrEmpty(run.BugId))
         {
             var bug = entry.Bugs.FindById(run.BugId);
@@ -640,4 +645,9 @@ public sealed partial class Manager
         entry.Approvals.Update(row);
         return Result<Dictionary<string, object>>.OkResult(new Dictionary<string, object> { ["approved"] = approved, ["status"] = row.Status, ["result"] = result });
     }
+}
+
+internal static class ScriptEntityLogExtensions
+{
+    public static string ScriptNameForLog(this ScriptEntity s, string fallback) => string.IsNullOrEmpty(s.Name) ? fallback : s.Name;
 }
