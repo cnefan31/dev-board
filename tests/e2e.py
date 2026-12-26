@@ -180,6 +180,8 @@ class _MockAi(_hs.BaseHTTPRequestHandler):
                        else "## 修复计划\n\n- 第一步\n- 第二步")
         elif _mock_mode["mode"] == "nointent":
             content = '{"title":"漏 intent 的草稿","severity":"high"}'
+        elif _mock_mode["mode"] == "plandraft":
+            content = '{"title":"AI 计划草稿","category":"战斗","priority":"P1","summary":"修复 BOSS 不掉血","acceptance":"血量正常下降","test_cases":[{"title":"用例1"}],"requirement_ids":[]}'
         else:
             content = '好的，我理解为 {intent: intake, 未加引号的伪 JSON} 请补充严重度'
         body = json.dumps({"choices":[{"message":{"role":"assistant","content":content}}]}).encode()
@@ -193,7 +195,8 @@ ex1=req("POST","/api/ai/extract",{"entity":"bug","project_id":pid,"text":"地图
 check("ai extract 解析 JSON", ex1["data"].get("intent")=="intake" and ex1["data"].get("title")=="AI 草稿 Bug", str(ex1)[:160])
 _mock_mode["mode"]="prose"
 ex2=req("POST","/api/ai/extract",{"entity":"plan","project_id":pid,"text":"给这个 bug 排个计划"})
-check("ai extract 非 JSON 不 500（兜底 chat）", ex2.get("success") is True and ex2["data"].get("intent")=="chat" and "请补充严重度" in ex2["data"].get("response",""), str(ex2)[:160])
+check("ai extract 非 JSON 不 500（收编成草稿）", ex2.get("success") is True and ex2["data"].get("intent")=="intake" and ex2["data"].get("title"), str(ex2)[:160])
+check("收编草稿带 summary（保留模型原文）", "请补充严重度" in (ex2["data"].get("summary") or ""), str(ex2["data"].get("summary"))[:80])
 # 模型返回「伪 JSON」（键不带引号，用户实际报的 500）也不能 500；漏 intent 的草稿对象按 intake 处理
 _mock_mode["mode"]="pseudo"
 _px=req("POST","/api/ai/extract",{"entity":"plan","project_id":pid,"text":"排个计划"})
@@ -204,6 +207,28 @@ check("ai extract 漏 intent 的草稿按 intake", _pn["data"].get("intent")=="i
 _mock_mode["mode"]="repairable"
 _pr=req("POST","/api/ai/extract",{"entity":"plan","project_id":pid,"text":"给这个 bug 排计划"})
 check("ai extract 非 JSON 自动再问一轮拿到草稿", _pr["data"].get("intent")=="intake" and _pr["data"].get("title")=="修复轮拿到的草稿", str(_pr)[:160])
+# 「⚡ 直接生成草稿」：force=true 时提示词里带硬性要求
+_mock_mode["mode"]="json"
+_fc=req("POST","/api/ai/extract",{"entity":"plan","project_id":pid,"text":"随便说点什么","force":True})
+check("ai extract force=true 可带", _fc.get("success") is True, str(_fc)[:120])
+check("force=true 提示词要求直接出草稿", "直接生成草稿" in json.dumps(json.loads(_last_req[0]), ensure_ascii=False), "")
+# /api/ai/plan-draft 支持纯描述（无 bug_id）
+_mock_mode["mode"]="plandraft"
+_pd=req("POST","/api/ai/plan-draft",{"project_id":pid,"text":"修复 BOSS 不掉血"})
+check("ai plan-draft 支持 text 输入", _pd.get("success") is True and _pd["data"].get("title")=="AI 计划草稿", str(_pd)[:160])
+# /api/ai/quick-requirement 一键补需求
+_qr=req("POST","/api/ai/quick-requirement",{"project_id":pid,"title":"AI 计划的需求"})
+check("ai quick-requirement 建需求并返回编号", _qr.get("success") is True and (_qr["data"].get("id") or "").startswith("REQ-AI-"), str(_qr)[:160])
+# 计划草稿按前端 payload 形状（config 里带 summary/acceptance/test_cases）可创建
+_pl2=req("POST","/api/plans",{"project_id":pid,"title":"AI 生成的计划","category":"地图","priority":"P1","status":"planning",
+    "requirement_ids":[_qr["data"]["id"]],"config":{"summary":"概述","acceptance":"验收","test_cases":[{"title":"用例1","detail":"步骤"}]}})
+check("AI 计划草稿可按 config 形状创建", _pl2.get("success") is True and _pl2["data"]["test_case_count"]==1, str(_pl2)[:160])
+# 删除计划后，需求里残留的 plan_ids 能被 cleanup-links 清掉且需求可再删除
+req("DELETE","/api/plans/"+_pl2["data"]["id"],{"project_id":pid})
+_cl=req("POST","/api/requirements/cleanup-links",{"project_id":pid})
+_removed=[r["id"] for r in (_cl["data"].get("cleaned") or [])]
+check("cleanup-links 清掉悬挂 plan_ids", _qr["data"]["id"] in _removed, str(_cl)[:200])
+check("清理后需求可删除", req("DELETE","/api/requirements/"+_qr["data"]["id"],{"project_id":pid}).get("success") is True)
 _srv.shutdown(); _srv.server_close()
 req("POST","/api/ai/config",{"active":"","models":[]})
 

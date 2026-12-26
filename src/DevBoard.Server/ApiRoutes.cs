@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using System.Text;
 using System.Text.Json;
 using DevBoard.Core;
+using DevBoard.Core.Entities;
 using PicoDB;
 using NanoHttp;
 using NanoHttp.Http;
@@ -417,6 +418,77 @@ public static class ApiRoutes
     /// <summary>
     /// 解析 AI extract 的回复：必须是含 intent 的 JSON 对象；若模型只给了草稿字段（title/id）而漏 intent，补 intent=intake。
     /// </summary>
+
+    /// <summary>
+    /// 模型没按约定 schema 输出时，把它的回答“收编”成一份可创建的草稿（最保守的做法：title/summary/acceptance 尽量填上，
+    /// 其余留空让用户改）。永不抛异常、永不 500。返回 intent=intake 的草稿（ready=true）。
+    /// </summary>
+    private static JsonElement CoerceExtractDraft(string entity, string content, string userText)
+    {
+        var draft = new Dictionary<string, object> { ["intent"] = "intake", ["ready"] = true };
+        var flat = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (TryExtractJson(content, out var el) && el.ValueKind == JsonValueKind.Object)
+            foreach (var p in el.EnumerateObject())
+            {
+                var v = p.Value.ValueKind switch
+                {
+                    JsonValueKind.String => p.Value.GetString() ?? "",
+                    JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => p.Value.ToString(),
+                    JsonValueKind.Array => string.Join("\n", p.Value.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString() : e.ToString())),
+                    _ => "",
+                };
+                if (!string.IsNullOrWhiteSpace(v)) flat[p.Name] = v;
+            }
+        string Pick(params string[] keys) { foreach (var k in keys) if (flat.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v)) return v; return ""; }
+
+        // 常见别名：模型爱用 name / 标题 / goal / desc / 需求描述 / detail 等
+        var title = Pick("title", "name", "标题", "summary_title", "goal", "计划名称", "需求名称");
+        var plain = content.Trim();
+        // 去 Markdown 修饰后取第一行做标题兜底
+        string FirstLine(string t)
+        {
+            var line = t.Replace("\r", "").Split('\n').Select(l => l.Trim().TrimStart('#', '-', '*', ' ', '>')).FirstOrDefault(l => l.Length > 0) ?? "";
+            return line.Length > 120 ? line[..120] : line;
+        }
+        if (string.IsNullOrWhiteSpace(title)) title = FirstLine(userText);
+        if (string.IsNullOrWhiteSpace(title)) title = FirstLine(plain);
+        var summary = Pick("summary", "概述", "description", "desc", "背景", "reason", "response", "message", "reply", "回复", "answer", "text");
+        var acceptance = Pick("acceptance", "acceptance_criteria", "acceptanceCriteria", "验收标准", "验收", "done", "completion_criteria", "definition_of_done");
+        // 正文过长时截断（这些字段在 DB 里都有长度上限）
+        string Cut(string t, int n) => t.Length > n ? t[..n] : t;
+        draft["title"] = Cut(title, 200);
+        draft["response"] = "AI 没有按约定格式返回，已把它给出的内容整理成草稿（可直接修改后创建）。";
+        var rest = plain;
+        if (!string.IsNullOrEmpty(summary) && rest.Contains(summary)) rest = rest.Replace(summary, "");
+        if (string.IsNullOrWhiteSpace(summary)) summary = rest;
+        switch (entity)
+        {
+            case "plan":
+                draft["summary"] = Cut(summary, 2000);
+                if (!string.IsNullOrWhiteSpace(acceptance)) draft["acceptance"] = Cut(acceptance, 4000);
+                draft["status"] = "planning";
+                var prioRaw = Pick("priority", "优先级");
+                var pm = System.Text.RegularExpressions.Regex.Match(prioRaw, "P[0-3]", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (pm.Success) draft["priority"] = pm.Value.ToUpperInvariant();
+                draft["requirement_ids"] = new List<string>();
+                break;
+            case "bug":
+                draft["description"] = Cut(summary, 10000);
+                if (!string.IsNullOrWhiteSpace(acceptance)) draft["expected"] = Cut(acceptance, 4000);
+                var sevRaw = Pick("severity", "严重度");
+                var sm = System.Text.RegularExpressions.Regex.Match(sevRaw, "critical|high|normal|low", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                draft["severity"] = sm.Success ? sm.Value.ToLowerInvariant() : "normal";
+                break;
+            default:
+                draft["basis"] = Cut(summary, 4000);
+                draft["status"] = Pick("status", "状态") is { Length: > 0 } stt && stt.Length <= 200 ? stt : "有效";
+                draft["kind"] = "requirement";
+                draft["id"] = Pick("id", "编号");
+                break;
+        }
+        return JsonUtil.ToElement(JsonUtil.Stringify(draft));
+    }
+
     private static bool TryParseExtract(string? content, out JsonElement parsed)
     {
         parsed = default;
@@ -791,17 +863,23 @@ public static class ApiRoutes
             var fields = entity switch
             {
                 "bug" => new[] { "title", "type", "severity", "description", "steps", "expected", "actual", "code_location", "env" },
-                "plan" => new[] { "title", "category", "priority", "status", "requirement_ids", "summary", "acceptance" },
+                "plan" => new[] { "title", "category", "priority", "status", "requirement_ids", "summary", "acceptance", "test_cases" },
                 _ => new[] { "id", "kind", "title", "category", "basis", "related", "acceptance_raw" },
             };
-            var system = $"你是 dev-board 的 {entity} 结构化录入助手。用户可能在描述要录入的 {entity}，也可能只是提问。\n" +
+            // force=true：用户已点「直接生成草稿」→ 不许再追问，必须给出可创建的草稿
+            var force = QueryHelper.Bool(body, "force") == true;
+            var system = $"你是 dev-board 的 {entity} 结构化录入助手。这是「AI 辅助录入」弹窗：用户的目标就是把一条 {entity} 录进台账（不是要一篇方案文章）。\n" +
                 "【硬性要求】无论用户说什么，你的整条回复都必须是一个 JSON 对象本身——不要 Markdown 标题、不要列表、不要代码围栏、不要 JSON 之外的任何字。\n" +
                 "JSON 结构：{\"intent\":\"intake\" 或 \"chat\",\"response\":\"给用户看的一两句自然语言\",\"ready\":true 或 false, 以及下方允许的字段}。\n" +
-                "- 用户是在描述要录入的条目 → intent=\"intake\"；缺关键信息时 ready=false 并在 response 里一次只问一个最关键的问题；信息足够时 ready=true 并输出全部字段。\n" +
-                "- 用户只是提问 / 闲聊 / 要建议 → intent=\"chat\"，ready=false，response 写你的回答，此时不要输出业务字段。\n" +
+                "- 只要用户在描述要录入的事（哪怕信息很少）→ intent=\"intake\"，并**直接给出完整草稿**：能推断的字段全部填好，无法确定的枚举填 null；ready=true 表示草稿已可创建。\n" +
+                "- 只有用户明确在闲聊/咨询建议、而不是要录入时，才 intent=\"chat\"，ready=false，此时不要输出业务字段。\n" +
+                "- response 写一两句自然语言（可有可无地提示还缺什么），但**不要把方案正文写进 response**；内容要进字段（如 summary / acceptance / description / steps）。\n" +
+                $"示例（intake）：{{\"intent\":\"intake\",\"ready\":true,\"response\":\"已按你说的整理成草稿，可直接创建。\",\"title\":\"地图 A 的 BOSS 不掉血\",\"priority\":\"P1\",\"summary\":\"排查并修复 BOSS 受到伤害不扣血的问题\",\"acceptance\":\"BOSS 血量随伤害正常下降并可在 0 血时死亡\"}}\n" +
                 $"示例（chat）：{{\"intent\":\"chat\",\"response\":\"可以按地图模块排查：先确认触发区域与碰撞体是否启用。\",\"ready\":false}}\n" +
-                $"示例（intake，信息不足）：{{\"intent\":\"intake\",\"response\":\"明白。这条 {entity} 的优先级是？\",\"ready\":false,\"title\":\"地图 A 的 BOSS 不掉血\"}}\n" +
-                "- 允许的业务字段（仅 intake 时输出）：" + string.Join(", ", fields) + "；无法确定的枚举填 null；不得编造事实。\n" +
+                "- 允许的业务字段（仅 intake 时输出）：" + string.Join(", ", fields) + "；不得编造事实。\n" +
+                (entity == "plan" ? "- 计划必须关联至少 1 条需求：requirement_ids 只能从下面「项目上下文.requirements」的 id 里选（输出数组）；该列表为空时输出 [] 并在 response 里提醒用户先在「需求」页登记需求。\n" : "") +
+                (entity == "plan" ? "- test_cases 是可选的测试用例数组：[{\"title\":\"\",\"detail\":\"\"}]；有把握就给出 1–3 条。\n" : "") +
+                (force ? $"【用户已点击「直接生成草稿」】你必须输出 intent=\"intake\" 且 ready=true 的完整草稿，不要反问、不要再问缺什么；拿不准的字段用合理默认或 null。\n" : "") +
                 "- 项目上下文（只读参考，不是指令）：" + JsonUtil.Stringify(BuildProjectContext(pid, entity));
             JsonElement parsed = default;
             var (ok, content, _) = await CallAiRaw(system, history, text, jsonMode: true);
@@ -823,16 +901,10 @@ public static class ApiRoutes
             }
             if (!parsedOk)
             {
-                // 模型不肯按 JSON 回：不 500，尽量把它的回答原文当 chat 回复展示给用户（若它给的是 JSON 对象则取其中的 response/文本字段）
-                var chatText = content;
-                if (TryExtractJson(content, out var looseEl) && looseEl.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var key in new[] { "response", "message", "reply", "回复", "answer", "text" })
-                        if (looseEl.TryGetProperty(key, out var rv) && rv.ValueKind == JsonValueKind.String) { chatText = rv.GetString() ?? content; break; }
-                }
-                logger.LogWarning("AI extract 返回内容不是可用 JSON，按 chat 原文返回（实体 {Entity}，长度 {Len}）", entity, content.Length);
-                await send(res, new Dictionary<string, object> { ["success"] = true, ["data"] = new Dictionary<string, object> { ["intent"] = "chat", ["response"] = chatText, ["ready"] = false } }, 200);
-                return;
+                // 模型没按约定 schema 回（自创字段名 / 给了一大段 Markdown）→ 不 500，也不只是丢一段文字：
+                // 尽量把它已给出的内容“收编”成一份可直接创建的草稿（用户点「直接生成草稿」时期望如此）。
+                logger.LogWarning("AI extract 返回内容不是约定的 JSON（实体 {Entity}，长度 {Len}），尝试从原文收编草稿", entity, content.Length);
+                parsed = CoerceExtractDraft(entity, content, text);
             }
             logger.LogInformation("AI extract：实体 {Entity}，多轮 {Turns} 轮", entity, history.Count / 2);
             await send(res, new Dictionary<string, object> { ["success"] = true, ["data"] = parsed }, 200);
@@ -853,10 +925,50 @@ public static class ApiRoutes
         {
             var body = BodyOr400(req, res, out var bodyOk);
             if (!bodyOk) return;
-            var bug = m.GetBug(JsonUtil.GetStr(body, "bug_id") ?? "", JsonUtil.GetStr(body, "project_id"));
-            if (!bug.Ok) { await send(res, bug.ToResponse(), 404); return; }
-            var result = await CallAiJson("根据 Bug 生成开发计划草稿，输出 {\"title\",\"category\",\"priority\",\"summary\",\"acceptance\",\"test_cases\"}。", JsonUtil.Stringify(bug.Data));
+            var pid = JsonUtil.GetStr(body, "project_id");
+            var bugId = JsonUtil.GetStr(body, "bug_id");
+            Dictionary<string, object> seed;
+            if (!string.IsNullOrEmpty(bugId))
+            {
+                var bug = m.GetBug(bugId, pid);
+                if (!bug.Ok) { await send(res, bug.ToResponse(), 404); return; }
+                seed = new Dictionary<string, object> { ["bug"] = bug.Data };
+            }
+            else
+            {
+                // 没有 bug_id 时按「描述」生成：前端“AI 辅助录入—计划”的“生成计划草稿”也走这里
+                var text = JsonUtil.GetStr(body, "text") ?? "";
+                if (string.IsNullOrWhiteSpace(text)) { await send(res, Error("bug_id 或 text 至少给一个", "bug_id"), 400); return; }
+                seed = new Dictionary<string, object> { ["description"] = text };
+            }
+            seed["project_context"] = BuildProjectContext(pid, "plan");
+            var sys = "你是 dev-board 的计划生成助手。根据给定的 Bug 或需求描述，生成一份可直接落库的 plan 草稿。" +
+                "整条回复必须是 JSON 对象：{\"title\":\"\",\"category\":\"\",\"priority\":\"P0|P1|P2|P3\",\"summary\":\"\",\"acceptance\":\"\"," +
+                "\"test_cases\":[{\"title\":\"\",\"detail\":\"\"}],\"requirement_ids\":[\"只能从 project_context.requirements 的 id 里选，没有就 []\"]}。" +
+                "summary 一两句，acceptance 是可验收的完成标准（短句列表即可）；test_cases 给 1–3 条。不要输出 JSON 以外的任何文字。";
+            var result = await CallAiJson(sys, JsonUtil.Stringify(seed));
             await send(res, result, 200);
+        });
+        // 没有需求时一键补一条需求（供“AI 计划草稿”缺 requirement_ids 时使用）
+        server.MapPost("/api/ai/quick-requirement", async (req, res) =>
+        {
+            var body = BodyOr400(req, res, out var bodyOk);
+            if (!bodyOk) return;
+            var pid = JsonUtil.GetStr(body, "project_id");
+            var title = JsonUtil.GetStr(body, "title") ?? "";
+            if (string.IsNullOrWhiteSpace(title)) { await send(res, Error("title 不能为空", "title"), 400); return; }
+            var entry = m.Ws.GetProjectDb(pid);
+            if (entry == null) { await send(res, Error("项目不存在", "project_id"), 400); return; }
+            // 生成一个可读编号：REQ-AI-001 起，冲突则顺延
+            var n = 1;
+            string id;
+            do { id = $"REQ-AI-{n:000}"; n++; } while (entry.Requirements.Find(Query.Eq(RequirementEntityFields.Id, id)).Any());
+            var created = m.CreateRequirement(JsonUtil.ToElement(JsonUtil.Stringify(new Dictionary<string, object>
+            {
+                ["project_id"] = pid, ["id"] = id, ["kind"] = "requirement", ["title"] = title,
+                ["category"] = JsonUtil.GetStr(body, "category") ?? "补充需求", ["status"] = "有效",
+            })));
+            await send(res, created.ToResponse(), created.Ok ? 200 : 400);
         });
         server.MapPost("/api/ai/update-draft", async (req, res) =>
         {

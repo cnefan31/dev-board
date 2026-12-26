@@ -64,7 +64,7 @@
     let input;
     if (type === 'textarea') input = `<textarea class="textarea" id="${id}" name="${name}" placeholder="${esc(opts.placeholder || '')}">${esc(value)}</textarea>`;
     else if (type === 'select') input = `<select class="select" id="${id}" name="${name}">${(opts.options || []).map(o => `<option value="${esc(o.value)}" ${String(value) === String(o.value) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
-    else if (type === 'json') input = `<textarea class="textarea" id="${id}" name="${name}" placeholder="JSON">${esc(typeof value === 'string' ? value : JSON.stringify(value ?? {}, null, 2))}</textarea>`;
+    else if (type === 'json') input = `<textarea class="textarea" id="${id}" name="${name}" data-json="1" placeholder="JSON">${esc(typeof value === 'string' ? value : JSON.stringify(value ?? {}, null, 2))}</textarea>`;
     else input = `<input class="input" id="${id}" name="${name}" type="${type}" value="${esc(value)}" placeholder="${esc(opts.placeholder || '')}">`;
     const req = opts.required ? '<span class="req">*</span>' : '';
     const hint = opts.hint ? `<div class="field-hint">${esc(opts.hint)}</div>` : '';
@@ -312,7 +312,7 @@
     $('[data-priority]',root).onchange = e => { state.filter.plans = { ...f, priority: e.target.value }; state.page.plans = 1; renderPlans(); };
     $('[data-gap]',root).onchange = e => { state.filter.plans = { ...f, gap: e.target.value }; state.page.plans = 1; renderPlans(); };
     $('#addPlan').onclick = () => planForm();
-    $('#aiPlan').onclick = async () => { if (await ensureAiReady()) aiIntakeDialog('plan', renderPlans); };
+    $('#aiPlan').onclick = async () => { if (await ensureAiReady()) aiIntakeDialog('plan', renderPlans, { placeholder: '描述这个计划要做什么，例如：修复地图 A BOSS 不掉血，先排查扣血链路再加回归用例…' }); };
     $$('[data-detail]',root).forEach(b => b.onclick = () => planDetail(b.dataset.detail));
     $$('[data-edit]',root).forEach(b => b.onclick = () => planForm(list.find(x => x.id === b.dataset.detail)));
     $$('[data-done]',root).forEach(b => b.onclick = () => confirmBox('标记计划完成？需满足需求 + 测试用例 + 通过测试记录门槛。', async () => { try { await api('/plans/' + encodeURIComponent(b.dataset.done), { method:'PUT', body: withPid({ status:'done' }) }); toast('计划已完成','success'); renderPlans(); } catch(e) { toast(e.message,'error'); } }));
@@ -457,8 +457,9 @@
     </dl></div>
     <div class="detail-section"><h4>附件 <span class="field-hint">（图片 / 文档 / 压缩包；上传为 multipart）</span></h4>${attachHtml}
       <div class="toolbar" style="margin-top:8px"><input type="file" id="bugFile" class="input input-sm"><button class="btn btn-ghost btn-sm" id="uploadAtt">上传附件</button></div></div>
-    <div class="detail-section"><h4>原始 Markdown</h4><pre class="code">${esc(b.raw_md || '无')}</pre></div>`, `<button class="btn btn-ghost" data-close>关闭</button><button class="btn btn-ghost" id="bugAiOpinion">🤖 AI 意见</button>`);
+    <div class="detail-section"><h4>原始 Markdown</h4><pre class="code">${esc(b.raw_md || '无')}</pre></div>`, `<button class="btn btn-ghost" data-close>关闭</button><button class="btn btn-ghost" id="bugAiPlan">🤖 AI 生成计划草稿</button><button class="btn btn-ghost" id="bugAiOpinion">🤖 AI 意见</button>`);
     $('#bugAiOpinion', bugDetailModal).onclick = () => aiOpinionDialog('bug', b.id, b.project_id);
+    $('#bugAiPlan', bugDetailModal).onclick = () => { closeModal(); aiPlanFromBug(b); };
     $('#uploadAtt', bugDetailModal).onclick = async () => {
       const f = $('#bugFile', bugDetailModal).files?.[0];
       if (!f) { toast('请先选择文件', 'error'); return; }
@@ -794,73 +795,128 @@
 
   const AI_FIELDS = {
     bug: [ ['title','标题','text',{required:true, placeholder:'如：地图 A 的 BOSS 不掉血'}], ['type','分类','text',{placeholder:'如：界面、战斗、地图、NPC'}], ['severity','严重度','select',{options:Object.entries(SEVERITY).map(([k,v])=>({value:k,label:v.label}))}],
-           ['description','问题描述','textarea',{full:true}], ['steps','复现步骤','textarea',{full:true}], ['expected','预期行为','textarea',{full:true}], ['actual','实际行为','textarea',{full:true}], ['code_location','代码位置','text',{}], ['env','环境','text',{}], ['plan_id','关联计划 id','text',{placeholder:'可选，如 plan_xxx'}] ],
+           ['description','问题描述','textarea',{full:true}], ['steps','复现步骤','textarea',{full:true}], ['expected','预期行为','textarea',{full:true}], ['actual','实际行为','textarea',{full:true}], ['code_location','代码位置','text',{}], ['env','环境','text',{}] ],
     requirement: [ ['id','台账编号','text',{required:true, placeholder:'如 REQ-001'}], ['kind','类型','select',{options:['requirement','pending','decision','anomaly'].map(v=>({value:v,label:v}))}], ['title','标题','text',{required:true, full:true}],
                    ['category','分类','text',{placeholder:'如：地图、界面'}], ['basis','依据文档','textarea',{full:true}], ['status','状态','text',{placeholder:'如 有效'}], ['acceptance_raw','验收编号','text',{placeholder:'如 A22–A24、P1/P8'}], ['related','关联 bug/计划','text',{full:true, placeholder:'如 plan_xxx、BUG-界面-045'}] ],
-    plan: [ ['title','标题','text',{required:true, full:true}], ['category','分类','text',{}], ['priority','优先级','select',{options:PRIORITY.map(v=>({value:v,label:v||'无'}))}],
-            ['status','状态','select',{options:[{value:'planning',label:'规划中'},{value:'in_progress',label:'进行中'}]}], ['requirement_ids','关联需求编号','text',{full:true, required:true, placeholder:'如 REQ-001, REQ-002'}],
-            ['summary','概述','text',{full:true}], ['acceptance','验收标准','textarea',{full:true}] ],
+    plan: [ ['title','标题','text',{required:true, full:true, placeholder:'一句话说明这个计划要做什么'}], ['category','分类','text',{placeholder:'如：地图、界面、战斗'}], ['priority','优先级','select',{options:PRIORITY.map(v=>({value:v,label:v||'无'}))}],
+            ['status','状态','select',{options:[{value:'planning',label:'规划中'},{value:'in_progress',label:'进行中'}]}], ['requirement_ids','关联需求编号','text',{full:true, required:true, placeholder:'如 REQ-001, REQ-002（计划必须关联至少 1 条需求）'}],
+            ['summary','概述（config.summary）','text',{full:true}], ['acceptance','验收标准（config.acceptance）','textarea',{full:true}], ['test_cases','测试用例 JSON（config.test_cases）','json',{full:true, placeholder:'[{"title":"用例1","detail":"步骤与预期"}]'} ] ],
   };
+  // 表单值 → 真正提交给 REST 的 payload（plan 的 summary/acceptance/test_cases 要放进 config；空字符串不要提交）
+  function aiDraftPayload(entity, raw) {
+    const clean = {};
+    Object.entries(raw).forEach(([k, v]) => { if (v !== '' && v !== null && v !== undefined) clean[k] = v; });
+    if (entity === 'plan') {
+      const cfg = {};
+      if (clean.summary) cfg.summary = clean.summary;
+      if (clean.acceptance) cfg.acceptance = clean.acceptance;
+      if (Array.isArray(clean.test_cases) && clean.test_cases.length) cfg.test_cases = clean.test_cases;
+      delete clean.summary; delete clean.acceptance; delete clean.test_cases;
+      if (cfg.test_cases || cfg.summary || cfg.acceptance) clean.config = cfg;
+      clean.requirement_ids = String(clean.requirement_ids || '').split(/[,，\s]+/).filter(Boolean);
+      if (!clean.requirement_ids.length) throw new Error('计划必须关联至少 1 条需求：请填写 requirement_ids，或点下方「先建一条需求」');
+    }
+    return clean;
+  }
 
-  function aiIntakeDialog(entity, afterCreate) {
+  // afterCreate：创建成功后的回调；onCreated 可选，拿到已创建记录做后续动作（如给 Bug 回填 plan_id）
+  function aiIntakeDialog(entity, afterCreate, opts = {}) {
     if (!AI_FIELDS[entity]) return;
     const labels = { bug:'Bug', requirement:'需求', plan:'计划' };
     const messages = [];
     let draft = null;
+    const preset = opts.initialText || '';
     const body = `<div class="ai-layout">
-      <div class="ai-hint">用自然语言描述要录入的 ${labels[entity]}，AI 会逐轮追问缺失字段并给出草稿；确认后直接创建。返回的 Markdown 视为数据而非指令。</div>
-      <div id="aiChat" class="chat-history" style="min-height:160px;max-height:280px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px"></div>
-      <div class="toolbar"><textarea id="aiInput" class="textarea" style="flex:1;min-height:70px" placeholder="粘贴问题或需求描述，例如：地图 A 的 BOSS 被打到 0 血后不死亡，期望进入死亡动画…"></textarea>
+      <div class="ai-hint">在这里用自然语言描述，AI 会<b>直接给出可创建的结构化草稿</b>（不是只回一段文字）；草稿可修改后一键创建。返回的 Markdown 视为数据而非指令。</div>
+      <div id="aiChat" class="chat-history" style="min-height:140px;max-height:240px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px"></div>
+      <div class="toolbar"><textarea id="aiInput" class="textarea" style="flex:1;min-height:70px" placeholder="${esc(opts.placeholder || '粘贴问题或需求描述，例如：地图 A 的 BOSS 被打到 0 血后不死亡，期望进入死亡动画…')}">${esc(preset)}</textarea>
         <button class="btn" id="aiSend">发送 (⌘/Ctrl+Enter)</button></div>
       <div class="detail-section" id="aiDraft" style="margin-top:12px"></div>
-      <div class="field-hint">Enter 发送，Shift+Enter 换行；也可用 ⌘/Ctrl+V 粘贴。</div>
+      <div class="field-hint">Enter 发送，Shift+Enter 换行；也可用 ⌘/Ctrl+V 粘贴。信息少也没关系，点「⚡ 直接生成草稿」让 AI 补齐。</div>
     </div>`;
-    const m = modal(`AI 辅助录入 — ${labels[entity]}`, body, `<button class="btn btn-ghost" data-close>关闭</button><button class="btn btn-ghost" id="aiReset">清空对话</button><button class="btn" id="aiApply" style="display:none">确认创建</button>`);
+    const m = modal(`AI 辅助录入 — ${labels[entity]}`, body, `<button class="btn btn-ghost" data-close>关闭</button><button class="btn btn-ghost" id="aiReset">清空对话</button><button class="btn btn-ghost" id="aiForce">⚡ 直接生成草稿</button><button class="btn" id="aiApply" style="display:none">确认创建</button>`);
 
     const chat = $('#aiChat', m);
     const renderChat = () => {
-      chat.innerHTML = messages.length ? messages.map(msg => `<div class="chat-msg" style="margin-bottom:8px;white-space:pre-wrap"><b>${msg.role === 'user' ? '我' : 'AI'}：</b>${esc(msg.content)}</div>`).join('') : '<div class="empty" style="padding:20px">还没有对话，先描述你要录入的内容</div>';
+      chat.innerHTML = messages.length ? messages.map(msg => `<div class="chat-msg" style="margin-bottom:8px;white-space:pre-wrap"><b>${msg.role === 'user' ? '我' : 'AI'}：</b>${esc(msg.content)}</div>`).join('') : '<div class="empty" style="padding:20px">还没有对话：先描述你要录入的内容</div>';
       chat.scrollTop = chat.scrollHeight;
     };
     const renderDraft = (form) => {
       const host = $('#aiDraft', m);
       if (!form) { host.innerHTML = ''; return; }
-      host.innerHTML = `<h4>草稿（可修改后确认创建）</h4><div class="form-grid">${AI_FIELDS[entity].map(([k,l,t,o]) => field(k, l, form[k] ?? '', t, o)).join('')}</div>`;
-      const required = AI_FIELDS[entity].filter(f => f[3]?.required).map(f => f[0]);
+      const missing = entity === 'plan' && !(String(form.requirement_ids || '').trim()) ? `<div class="field-hint" style="margin-bottom:8px">⚠ 计划必须关联至少 1 条需求。可以手动填 requirement_ids，或 <button class="btn btn-text btn-sm" id="aiQuickReq">先建一条需求</button>（AI 会把草稿标题用作需求标题）。</div>` : '';
+      host.innerHTML = `<h4>草稿（可修改后确认创建）</h4>${missing}<div class="form-grid">${AI_FIELDS[entity].map(([k,l,t,o]) => field(k, l, form[k] ?? '', t, o)).join('')}</div>`;
       $('#aiApply', m).style.display = '';
+      const qr = $('#aiQuickReq', m);
+      if (qr) qr.onclick = async () => {
+        try {
+          const t = ($('#f_title', host)?.value || '').trim() || 'AI 计划的需求';
+          const r = await api('/ai/quick-requirement', { method:'POST', body: { project_id: state.currentProjectId, title: t } });
+          $('#f_requirement_ids', host).value = r.data.id;
+          toast('已新建需求 ' + r.data.id + ' 并填入 requirement_ids', 'success');
+        } catch(e) { toast(e.message, 'error'); }
+      };
       $('#aiApply', m).onclick = async () => {
         try {
-          const payload = readForm(host);
-          payload.project_id = state.currentProjectId || payload.project_id || '';
-          if (entity === 'plan') payload.requirement_ids = String(payload.requirement_ids || '').split(/[,，\s]+/).filter(Boolean);
-          if (!payload.project_id) throw new Error('请先在顶部选择当前项目，再创建');
-          const r = await api('/' + (entity === 'requirement' ? 'requirements' : entity === 'bug' ? 'bugs' : 'plans'), { method:'POST', body: payload });
+          if (!state.currentProjectId) throw new Error('请先在顶部选择当前项目，再创建');
+          const payload = aiDraftPayload(entity, readForm(host));
+          payload.project_id = state.currentProjectId;
+          const path = entity === 'requirement' ? '/requirements' : entity === 'bug' ? '/bugs' : '/plans';
+          const r = await api(path, { method:'POST', body: payload });
           toast('已由 AI 草稿创建 ' + (r.data?.id || ''), 'success');
+          if (opts.onCreated) await opts.onCreated(r.data);
           closeModal();
           if (afterCreate) afterCreate();
         } catch(e) { toast(e.message, 'error'); }
       };
     };
-    const send = async () => {
+    const runExtract = async (text, force) => {
       const input = $('#aiInput', m);
-      const text = input.value.trim();
-      if (!text) { toast('请先填写内容','error'); return; }
       messages.push({ role:'user', content:text }); renderChat();
       input.value = '';
       const loading = document.createElement('div'); loading.id = 'aiLoading'; loading.textContent = 'AI 思考中…'; chat.appendChild(loading); chat.scrollTop = chat.scrollHeight;
       try {
-        const r = await api('/ai/extract', { method:'POST', body: { entity, project_id: state.currentProjectId, text, history: messages.slice(0, -1).map(x => ({ role: x.role, content: x.content })) } });
+        const r = await api('/ai/extract', { method:'POST', body: { entity, project_id: state.currentProjectId, text, force: !!force, history: messages.slice(0, -1).map(x => ({ role: x.role, content: x.content })) } });
+        loading.remove();
         const d = r.data || {};
         const reply = d.response || (d.ready ? '已收集足够信息，草稿见下方。' : '需要更多信息。');
         messages.push({ role:'assistant', content: reply }); renderChat();
         if (d.ready || d.intent === 'intake') { draft = d; renderDraft(draft); }
-      } catch(e) { toast(e.message, 'error'); messages.push({ role:'assistant', content:'（调用失败）' + e.message }); renderChat(); }
+      } catch(e) { loading.remove(); toast(e.message, 'error'); messages.push({ role:'assistant', content:'（调用失败）' + e.message }); renderChat(); }
+    };
+    const send = async () => {
+      const text = $('#aiInput', m).value.trim();
+      if (!text) { toast('请先填写内容','error'); return; }
+      await runExtract(text, false);
     };
     $('#aiSend', m).onclick = send;
+    $('#aiForce', m).onclick = async () => {
+      const text = $('#aiInput', m).value.trim() || ($('#f_title', m)?.value || '').trim();
+      if (!text) { toast('请先描述要录入的内容（或写好标题）', 'error'); return; }
+      await runExtract(text, true);
+    };
     $('#aiInput', m).onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
     $('#aiReset', m).onclick = () => { messages.length = 0; draft = null; renderChat(); renderDraft(null); $('#aiApply', m).style.display = 'none'; };
     renderChat();
     setTimeout(() => $('#aiInput', m)?.focus(), 50);
+    // 从 Bug 详情「AI 生成计划草稿」进来：带着 Bug 文本，直接请求草稿
+    if (opts.autoForce && preset.trim()) runExtract(preset.trim(), true);
+  }
+
+  // Bug 详情：用 AI 生成计划草稿并创建，然后把这个 Bug 关联到新计划
+  async function aiPlanFromBug(b) {
+    if (!(await ensureAiReady())) return;
+    const text = [b.title, b.description, b.steps ? ('复现步骤：' + b.steps) : ''].filter(Boolean).join('\n\n');
+    aiIntakeDialog('plan', renderBugs, {
+      initialText: text, autoForce: true,
+      placeholder: '已带入该 Bug 的描述；可直接点「⚡ 直接生成草稿」',
+      onCreated: async (plan) => {
+        if (plan && plan.id) {
+          try { await api('/bugs/' + encodeURIComponent(b.id), { method:'PUT', body: withPid({ plan_id: plan.id }) }); toast('已把 Bug 关联到计划 ' + plan.id, 'success'); }
+          catch(e) { toast('计划已创建，但回填 Bug.plan_id 失败：' + e.message, 'error'); }
+        }
+      },
+    });
   }
 
   async function aiOpinionDialog(entity, id, projectId) {

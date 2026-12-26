@@ -781,11 +781,22 @@ public sealed partial class Manager
         {
             var tokens = (r.Related ?? "").Split(new[] { ' ', ',', '，', '、', ';', '；', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             var stale = tokens.Where(t => !t.Contains('/') && ((t.StartsWith("plan_", StringComparison.OrdinalIgnoreCase) && !planIds.Contains(t)) || (t.StartsWith("BUG-", StringComparison.OrdinalIgnoreCase) && !bugIds.Contains(t)))).ToList();
-            if (stale.Count == 0) continue;
+            // 同时清 plan_ids / bug_ids 里指向已删除记录的悬挂 id（删除计划后 plan_ids 不会自动缩）
+            var stalePlanIds = JsonUtil.ParseStringList(r.PlanIds).Where(x => !planIds.Contains(x)).ToList();
+            var staleBugIds = JsonUtil.ParseStringList(r.BugIds).Where(x => !bugIds.Contains(x)).ToList();
+            if (stale.Count == 0 && stalePlanIds.Count == 0 && staleBugIds.Count == 0) continue;
             var rel = r.Related;
             foreach (var t in stale) rel = Closure.RemoveRelatedToken(rel, t);
             UpdateRequirementInternal(r.Key, entry, new Dictionary<string, object?> { ["related"] = rel }, false);
-            cleaned.Add(new Dictionary<string, object> { ["id"] = r.Id, ["removed"] = stale });
+            if (stalePlanIds.Count > 0 || staleBugIds.Count > 0)
+            {
+                var row = entry.Requirements.FindById(r.Key)!;
+                if (stalePlanIds.Count > 0) row.PlanIds = JsonUtil.Stringify(JsonUtil.ParseStringList(row.PlanIds).Where(x => planIds.Contains(x)).ToList());
+                if (staleBugIds.Count > 0) row.BugIds = JsonUtil.Stringify(JsonUtil.ParseStringList(row.BugIds).Where(x => bugIds.Contains(x)).ToList());
+                row.UpdatedAt = JsonUtil.Now();
+                entry.Requirements.Update(row);
+            }
+            cleaned.Add(new Dictionary<string, object> { ["id"] = r.Id, ["removed"] = stale.Concat(stalePlanIds).Concat(staleBugIds).Distinct().ToList() });
         }
         return new Dictionary<string, object> { ["success"] = true, ["data"] = new Dictionary<string, object> { ["cleaned"] = cleaned, ["count"] = cleaned.Count } };
     }
